@@ -173,13 +173,14 @@ function initializeDatabase(userDataPath) {
   ensureColumn(db, "users", "subscription_start", "TEXT");
   ensureColumn(db, "users", "subscription_end", "TEXT");
   ensureColumn(db, "users", "company_name", "TEXT");
-  const requestedReset = db.prepare("SELECT id FROM users WHERE lower(username) = lower(?)").get("mhamadjammal");
+  const requestedReset = db.prepare("SELECT id FROM users WHERE lower(username) = lower(?) OR lower(username) = lower(?)").get("mhamadjammal", "mhmadjammal@gmail.com");
   if (requestedReset) {
     db.prepare(`
       UPDATE users
       SET password_hash = ?, must_change_password = 0
       WHERE id = ?
     `).run(hashPassword("12345678"), requestedReset.id);
+    db.prepare("UPDATE users SET username = ? WHERE id = ?").run("mhmadjammal@gmail.com", requestedReset.id);
   }
   db.prepare(`
     UPDATE users
@@ -224,7 +225,7 @@ function initializeDatabase(userDataPath) {
           OR EXISTS(SELECT 1 FROM settings) AS initialized
     `).get().initialized;
     const superAdmin = db.prepare("SELECT id FROM users WHERE lower(username) = 'khaledjammal'").get();
-    const oldEmailAdmin = db.prepare("SELECT id FROM users WHERE username = 'khaledjammal2020@gmail.com'").get();
+    const oldEmailAdmin = db.prepare("SELECT id FROM users WHERE lower(username) in ('khaledjammal2020@gmail.com','khaledjammal@gmail.com')").get();
     if (superAdmin && oldEmailAdmin && superAdmin.id !== oldEmailAdmin.id) {
       db.prepare("DELETE FROM users WHERE id = ?").run(oldEmailAdmin.id);
     } else if (superAdmin) {
@@ -233,7 +234,7 @@ function initializeDatabase(userDataPath) {
         SET username = ?, password_hash = ?, role = 'admin',
             account_status = 'approved', must_change_password = 0
         WHERE id = ?
-      `).run("khaledjammal", INITIAL_ADMIN_HASH, superAdmin.id);
+      `).run("khaledjammal@gmail.com", INITIAL_ADMIN_HASH, superAdmin.id);
     }
     if (oldEmailAdmin && oldEmailAdmin.id !== superAdmin?.id) {
       db.prepare(`
@@ -241,13 +242,13 @@ function initializeDatabase(userDataPath) {
         SET username = ?, password_hash = ?, role = 'admin',
             account_status = 'approved', must_change_password = 0
         WHERE id = ?
-      `).run("khaledjammal", INITIAL_ADMIN_HASH, oldEmailAdmin.id);
+      `).run("khaledjammal@gmail.com", INITIAL_ADMIN_HASH, oldEmailAdmin.id);
     }
     if (!superAdmin && !oldEmailAdmin) {
       db.prepare(`
         INSERT INTO users (username, password_hash, role, account_status, must_change_password)
         VALUES (?, ?, 'admin', 'approved', 0)
-      `).run("khaledjammal", INITIAL_ADMIN_HASH);
+      `).run("khaledjammal@gmail.com", INITIAL_ADMIN_HASH);
     }
 
     const addCategory = db.prepare("INSERT OR IGNORE INTO categories (name) VALUES (?)");
@@ -451,8 +452,13 @@ function createStore(db) {
     if (String(password || "").length > 128) return { ok: false, error: "Incorrect username or password." };
     const loginName = String(username || "").trim();
     let user = db.prepare("SELECT * FROM users WHERE lower(username) = lower(?)").get(loginName);
-    if (!user && loginName.toLowerCase() === "mhmadjammal") {
-      user = db.prepare("SELECT * FROM users WHERE lower(username) = lower(?)").get("mhamadjammal");
+    if (!user && ["mhmadjammal", "mhmadjammal@gmail.com", "mhamadjammal", "mhamadjammal@gmail.com"].includes(loginName.toLowerCase())) {
+      user = db.prepare(`
+        SELECT * FROM users
+        WHERE lower(username) in ('mhmadjammal@gmail.com','mhamadjammal','mhamadjammal@gmail.com')
+        ORDER BY CASE WHEN lower(username)='mhmadjammal@gmail.com' THEN 0 ELSE 1 END
+        LIMIT 1
+      `).get();
     }
     if (!user || !verifyPassword(String(password || ""), user.password_hash)) {
       return { ok: false, error: "Incorrect username or password." };

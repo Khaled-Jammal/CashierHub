@@ -329,7 +329,12 @@ function App() {
       if (profile.must_change_password) setForcedPasswordChange(true)
     } catch (loginError) {
       if (loginError.locked) setRenewalRequired(true)
-      setAuthError(loginError.message || 'Could not sign in.')
+      const code = loginError.code || loginError.error_code
+      if (code === 'email_not_confirmed' || /email not confirmed/i.test(loginError.message || '')) {
+        setAuthError('Email address is not confirmed. Confirm khaledjammal@gmail.com in Supabase Authentication > Users, or disable email confirmation in Supabase Authentication > Providers > Email.')
+      } else {
+        setAuthError(loginError.message || 'Could not sign in.')
+      }
     } finally {
       setLoginBusy(false)
     }
@@ -1027,7 +1032,7 @@ function SubscriptionView() {
           <li>Free worker accounts invited to your company</li>
         </ul>
         <p><strong>Subscription activation:</strong> contact Khaled Jammal.</p>
-        <p>Email: <a href="mailto:khaledjammal2020@gmail.com">khaledjammal2020@gmail.com</a></p>
+        <p>Email: <a href="mailto:khaledjammal@gmail.com">khaledjammal@gmail.com</a></p>
         <p>Phone: <a href="tel:+96170975519">+961 70 975 519</a></p>
       </div>
     </section>
