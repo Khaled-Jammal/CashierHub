@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { searchProducts } from './productSearch.js'
 import { supabase, toSupabaseAuthIdentifier } from './supabaseClient.js'
+import { getProfile, loadCloudData, checkoutCloud, saveCloudProduct, deleteCloudProduct, saveCloudCategory, deleteCloudCategory, setCloudSetting, setCloudPreference } from './cloudAdapter.js'
 import './App.css'
 
 const api = window.electronAPI
@@ -101,7 +102,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
         setError('Passwords do not match.')
         return
       }
-      const result = await onRegister({ email, username: email, password, accountType, companyName })
+      const result = await onRegister({ email, password, accountType, companyName })
       if (result) {
         setNotice(accountType === 'worker'
           ? 'Worker account created. It is pending until a company invites this email.'
@@ -130,11 +131,11 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
           <div className="auth-mobile-brand"><span className="brand-mark">C<span>H</span></span><strong>CashierHub</strong></div>
           <p className="eyebrow">{signup ? 'CREATE ACCOUNT' : 'WELCOME BACK'}</p>
           <h2>{signup ? 'Join CashierHub' : 'Sign in to your counter'}</h2>
-          <p className="auth-description">{signup ? 'Create a company or worker account using a username.' : 'Enter your username and password to continue.'}</p>
+          <p className="auth-description">{signup ? 'Create a company or worker account using an email address.' : 'Enter your email address and password to continue.'}</p>
           {signup && <label className="field-label">Account type<select value={accountType} onChange={(event) => setAccountType(event.target.value)}><option value="company_admin">Company administrator</option><option value="worker">Worker (free)</option></select></label>}
           {signup && accountType === 'company_admin' && <label className="field-label">Company name<input value={companyName} onChange={(event) => setCompanyName(event.target.value)} required maxLength={80} /></label>}
-          <label className="field-label">Username
-            <input type="text" autoComplete="username" list="cashierhub-saved-emails" value={email} onChange={(event) => setEmail(event.target.value)} required pattern="[A-Za-z0-9._-]+" />
+          <label className="field-label">Email
+            <input type="email" autoComplete="email" list="cashierhub-saved-emails" value={email} onChange={(event) => setEmail(event.target.value)} required />
             <datalist id="cashierhub-saved-emails">{savedEmails.map((savedEmail) => <option key={savedEmail} value={savedEmail} />)}</datalist>
           </label>
           <label className="field-label">Password<input type="password" autoComplete={signup ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} /></label>
@@ -145,7 +146,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
           <button className="text-button auth-switch" type="button" onClick={() => { setSignup(!signup); setError(''); setNotice('') }}>
             {signup ? 'Back to sign in' : 'Create a company or worker account'}
           </button>
-          {!signup && <p className="auth-note">Username/password sign in.</p>}
+          {!signup && <p className="auth-note">Email/password sign in.</p>}
         </form>
       </section>
     </div>
@@ -223,38 +224,56 @@ function App() {
 
   useEffect(() => {
     if (!user || !dataReady) return undefined
-    api.saveDraft({
-      items: cart.map(({ id, quantity }) => ({ id, quantity })),
-      currency,
-      paymentMethod,
-    }).catch((saveError) => setError(saveError.message || 'Could not save this order.'))
+    if (user.cloudSession && user.organizationId) {
+      supabase.from('draft_carts').upsert({
+        organization_id: user.organizationId,
+        user_id: user.id,
+        items_json: cart.map(({ id, quantity }) => ({ id, quantity })),
+        currency,
+        payment_method: paymentMethod,
+      }, { onConflict: 'organization_id,user_id' }).then(({ error }) => {
+        if (error) setError(error.message || 'Could not save this draft.')
+      })
+    } else {
+      api.saveDraft({
+        items: cart.map(({ id, quantity }) => ({ id, quantity })),
+        currency,
+        paymentMethod,
+      }).catch((saveError) => setError(saveError.message || 'Could not save this order.'))
+    }
   }, [cart, currency, dataReady, paymentMethod, user])
 
   useEffect(() => {
     let cancelled = false
-    const restoreDesktopSession = async () => {
+    const restoreCloudSession = async () => {
       try {
-        const result = await api.restoreSession()
-        if (cancelled || !result?.ok) return
+        const { data } = await supabase.auth.getSession()
+        if (cancelled || !data.session) return
+        const profile = await getProfile(data.session.user.id)
+        if (profile.account_status !== 'approved') return
+        await refreshData(profile)
         setUser({
-          ...result.user,
-          cloudRole: result.user.username?.toLowerCase() === 'khaledjammal'
-            ? 'super_admin'
-            : result.user.role === 'admin' ? 'company_admin' : 'worker',
+          id: profile.id,
+          username: profile.username || profile.email,
+          email: profile.email,
+          role: profile.role === 'worker' ? 'cashier' : 'admin',
+          cloudRole: profile.role,
+          mustChangePassword: profile.must_change_password,
+          cloudSession: true,
+          organizationId: profile.organization_id,
         })
-        await refreshData()
       } catch {
-        // No persisted desktop session; the sign-in screen remains available.
+        // No usable persisted cloud session; the sign-in screen remains available.
       }
     }
-    restoreDesktopSession()
+    restoreCloudSession()
     return () => {
       cancelled = true
     }
   }, [])
 
-  async function refreshData() {
-    const result = await api.loadData()
+  async function refreshData(cloudProfile = null) {
+    const result = cloudProfile ? await loadCloudData(cloudProfile) : await api.loadData()
     setData(result)
     setCurrency(result.draft.items.length ? result.draft.currency : result.settings.currency)
     setPaymentMethod(result.draft.paymentMethod)
@@ -274,28 +293,6 @@ function App() {
     setAuthError('')
     try {
       const normalizedEmail = String(email).trim().toLowerCase()
-      if (normalizedEmail === 'khaledjammal' && password === '12345678') {
-        const result = await api.login({ username: 'khaledjammal', password })
-        if (!result.ok) throw new Error(result.error || 'Could not sign in.')
-        await refreshData()
-        setUser({
-          ...result.user,
-          cloudRole: 'super_admin',
-        })
-        setSection('team')
-        return
-      }
-      const localResult = await api.login({ username: normalizedEmail, password })
-      if (localResult?.ok) {
-        await refreshData()
-        setUser({ ...localResult.user, cloudRole: localResult.user.role === 'admin' ? 'company_admin' : 'worker' })
-        return
-      }
-      if (localResult?.locked) {
-        setRenewalRequired(true)
-        setAuthError(localResult.error)
-        return
-      }
       const savedEmails = JSON.parse(localStorage.getItem('cashierhub.savedEmails') || '[]')
       const nextSavedEmails = [
         normalizedEmail,
@@ -306,15 +303,10 @@ function App() {
       const authIdentifier = toSupabaseAuthIdentifier(normalizedEmail)
       const { data: authData, error: signInError } = await supabase.auth.signInWithPassword({ email: authIdentifier, password })
       if (signInError) throw signInError
-      const { data: profile, error: profileError } = await supabase
-        .from('profiles')
-        .select('id,email,username,role,account_status,must_change_password')
-        .eq('id', authData.user.id)
-        .single()
-      if (profileError) throw profileError
+      const profile = await getProfile(authData.user.id)
       if (profile.account_status === 'pending') {
         await supabase.auth.signOut()
-        setAuthError('This worker account is pending until a company invites it.')
+        setAuthError('This account is pending administrator approval.')
         return
       }
       if (profile.account_status !== 'approved') {
@@ -323,7 +315,7 @@ function App() {
         return
       }
       const appRole = profile.role === 'worker' ? 'cashier' : 'admin'
-      await refreshData()
+      await refreshData(profile)
       setUser({
         id: profile.id,
         username: profile.username || profile.email,
@@ -331,6 +323,8 @@ function App() {
         role: appRole,
         cloudRole: profile.role,
         mustChangePassword: profile.must_change_password,
+        cloudSession: true,
+        organizationId: profile.organization_id,
       })
       if (profile.must_change_password) setForcedPasswordChange(true)
     } catch (loginError) {
@@ -353,12 +347,18 @@ function App() {
       ].slice(0, 10)
       localStorage.setItem('cashierhub.lastEmail', normalizedEmail)
       localStorage.setItem('cashierhub.savedEmails', JSON.stringify(nextSavedEmails))
-      await api.registerAccount({
-        username: normalizedEmail,
+      const { error: signUpError } = await supabase.auth.signUp({
+        email: toSupabaseAuthIdentifier(normalizedEmail),
         password,
-        accountType,
-        companyName,
+        options: {
+          data: {
+            account_type: accountType,
+            company_name: companyName,
+            username: normalizedEmail,
+          },
+        },
       })
+      if (signUpError) throw signUpError
       return true
     } catch (registerError) {
       setAuthError(registerError.message || 'Could not create the account.')
@@ -404,6 +404,12 @@ function App() {
   const setPersistedSetting = async (key, value) => {
     setError('')
     try {
+      if (user.cloudSession) {
+        await setCloudSetting(user, key, value)
+        setData((current) => ({ ...current, settings: { ...current.settings, [key]: value } }))
+        if (key === 'currency') setCurrency(value)
+        return
+      }
       const next = await api.setSetting({ key, value })
       setData((current) => ({ ...current, settings: next }))
       if (key === 'currency') setCurrency(value)
@@ -459,25 +465,35 @@ function App() {
     setBusy(true)
     setError('')
     try {
-      const result = await api.checkout({
-        items: cart.map(({ id, quantity }) => ({ id, quantity })),
-        currency,
-        paymentMethod,
-      })
+      const result = user.cloudSession
+        ? await checkoutCloud(user, cart.map(({ id, quantity }) => ({ id, quantity })), currency, paymentMethod)
+        : await api.checkout({
+            items: cart.map(({ id, quantity }) => ({ id, quantity })),
+            currency,
+            paymentMethod,
+          })
       setCart([])
-      setData((current) => ({
-        ...current,
-        products: result.products,
-        orders: result.orders,
-        reports: result.reports || current.reports,
-      }))
+      if (user.cloudSession) {
+        await refreshData(await getProfile(user.id))
+      } else {
+        setData((current) => ({
+          ...current,
+          products: result.products,
+          orders: result.orders,
+          reports: result.reports || current.reports,
+        }))
+      }
       showToast(`Order #${result.receipt.id} charged: ${formatMoney(result.receipt.total, currency)}`)
       if (result.printError) setError(`Order #${result.receipt.id} was completed, but the receipt could not be printed: ${result.printError}`)
     } catch (checkoutError) {
       setError(checkoutError.message || 'Could not complete the order.')
       try {
-        const refreshed = await api.loadData()
-        setData(refreshed)
+        if (user.cloudSession) {
+          await refreshData(await getProfile(user.id))
+        } else {
+          const refreshed = await api.loadData()
+          setData(refreshed)
+        }
       } catch (refreshError) {
         setError(`${checkoutError.message} ${refreshError.message}`)
       }
@@ -498,6 +514,14 @@ function App() {
   const saveProduct = async (product) => {
     setError('')
     try {
+      if (user.cloudSession) {
+        await saveCloudProduct(user, product)
+        await refreshData(await getProfile(user.id))
+        setShowProductForm(false)
+        setEditingProduct(null)
+        showToast(product.id ? 'Product updated.' : 'Product added.')
+        return
+      }
       const result = await api.saveProduct(product)
       setData((current) => ({ ...current, products: result.products, categories: result.categories, categoryRecords: result.categoryRecords, reports: result.reports }))
       setShowProductForm(false)
@@ -512,6 +536,15 @@ function App() {
   const saveCategory = async (categoryInput) => {
     setError('')
     try {
+      if (user.cloudSession) {
+        await saveCloudCategory(user, categoryInput.name, categoryInput.id)
+        await refreshData(await getProfile(user.id))
+        setCategory('All')
+        setShowCategoryForm(false)
+        setEditingCategory(null)
+        showToast(categoryInput.id ? 'Section name updated.' : 'Section added.')
+        return
+      }
       const result = await api.saveCategory(categoryInput)
       setData((current) => ({ ...current, ...result }))
       setCategory('All')
@@ -530,6 +563,13 @@ function App() {
       : `Delete "${record.name}"?`
     if (!window.confirm(message)) return
     try {
+      if (user.cloudSession) {
+        await deleteCloudCategory(user, record.id)
+        await refreshData(await getProfile(user.id))
+        setCategory('All')
+        showToast('Section deleted.')
+        return
+      }
       const result = await api.deleteCategory(record.id)
       setData((current) => ({ ...current, ...result }))
       setCategory('All')
@@ -542,6 +582,12 @@ function App() {
   const changeAccountPreference = (key, value) => {
     const nextValue = Math.min(100, Math.max(0, Math.round(Number(value))))
     setAccountPreferences((current) => ({ ...current, [key]: nextValue }))
+    if (user.cloudSession) {
+      setCloudPreference(user, key, nextValue).catch((preferenceError) => {
+        setError(preferenceError.message || 'Could not save your display preference.')
+      })
+      return
+    }
     api.setUserPreference({ key, value: nextValue }).catch((preferenceError) => {
       setError(preferenceError.message || 'Could not save your display preference.')
     })
@@ -550,6 +596,12 @@ function App() {
   const removeProduct = async (product) => {
     if (!window.confirm(`Remove "${product.name}" from the menu? Existing order history will be kept.`)) return
     try {
+      if (user.cloudSession) {
+        await deleteCloudProduct(user, product.id)
+        await refreshData(await getProfile(user.id))
+        showToast('Product removed from the menu.')
+        return
+      }
       const result = await api.deleteProduct(product.id)
       setData((current) => ({ ...current, products: result.products, reports: result.reports }))
       showToast('Product removed from the menu.')
@@ -561,6 +613,13 @@ function App() {
   const archiveOrder = async (order) => {
     if (!window.confirm(`Move order #${order.id} to the archive?`)) return
     try {
+      if (user.cloudSession) {
+        const { error } = await supabase.from('orders').update({ archived: true }).eq('id', order.id).eq('organization_id', user.organizationId)
+        if (error) throw error
+        await refreshData(await getProfile(user.id))
+        showToast(`Order #${order.id} moved to the archive.`)
+        return
+      }
       const result = await api.archiveOrder(order.id)
       setData((current) => ({ ...current, ...result }))
       showToast(`Order #${order.id} moved to the archive.`)

@@ -9,11 +9,8 @@ if (!supabaseUrl || !supabasePublishableKey) {
 
 export const supabase = createClient(supabaseUrl, supabasePublishableKey)
 
-export const CASHIERHUB_INTERNAL_DOMAIN = 'cashierhub.app'
-
 export function toSupabaseAuthIdentifier(value) {
-  const identifier = String(value || '').trim()
-  if (!identifier) return ''
-  if (identifier.includes('@')) return identifier.toLowerCase()
-  return `${identifier.toLowerCase()}@${CASHIERHUB_INTERNAL_DOMAIN}`
+  const email = String(value || '').trim().toLowerCase()
+  if (!email.includes('@')) throw new Error('Enter a valid email address.')
+  return email
 }
