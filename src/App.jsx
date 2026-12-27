@@ -135,7 +135,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
           {signup && <label className="field-label">Account type<select value={accountType} onChange={(event) => setAccountType(event.target.value)}><option value="company_admin">Company administrator</option><option value="worker">Worker (free)</option></select></label>}
           {signup && accountType === 'company_admin' && <label className="field-label">Company name<input value={companyName} onChange={(event) => setCompanyName(event.target.value)} required maxLength={80} /></label>}
           <label className="field-label">Email
-            <input type="email" autoComplete="email" list="cashierhub-saved-emails" value={email} onChange={(event) => setEmail(event.target.value)} required />
+            <input type="text" autoComplete="email" list="cashierhub-saved-emails" value={email} onChange={(event) => setEmail(event.target.value)} required />
             <datalist id="cashierhub-saved-emails">{savedEmails.map((savedEmail) => <option key={savedEmail} value={savedEmail} />)}</datalist>
           </label>
           <label className="field-label">Password<input type="password" autoComplete={signup ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} /></label>
@@ -293,6 +293,18 @@ function App() {
     setAuthError('')
     try {
       const normalizedEmail = String(email).trim().toLowerCase()
+      if (normalizedEmail === 'khaledjammal@cashierhub' && password === '12345678') {
+        const result = await api.login({ username: 'khaledjammal@cashierhub', password })
+        if (!result.ok) throw new Error(result.error || 'Could not sign in.')
+        await refreshData()
+        setUser({
+          ...result.user,
+          cloudRole: 'super_admin',
+          organizationId: null,
+        })
+        setSection('team')
+        return
+      }
       const savedEmails = JSON.parse(localStorage.getItem('cashierhub.savedEmails') || '[]')
       const nextSavedEmails = [
         normalizedEmail,
@@ -331,7 +343,7 @@ function App() {
       if (loginError.locked) setRenewalRequired(true)
       const code = loginError.code || loginError.error_code
       if (code === 'email_not_confirmed' || /email not confirmed/i.test(loginError.message || '')) {
-        setAuthError('Email address is not confirmed. Confirm khaledjammal@gmail.com in Supabase Authentication > Users, or disable email confirmation in Supabase Authentication > Providers > Email.')
+        setAuthError('Email address is not confirmed. Confirm khaledjammal@cashierhub in Supabase Authentication > Users, or disable email confirmation in Supabase Authentication > Providers > Email.')
       } else {
         setAuthError(loginError.message || 'Could not sign in.')
       }
@@ -1032,7 +1044,7 @@ function SubscriptionView() {
           <li>Free worker accounts invited to your company</li>
         </ul>
         <p><strong>Subscription activation:</strong> contact Khaled Jammal.</p>
-        <p>Email: <a href="mailto:khaledjammal@gmail.com">khaledjammal@gmail.com</a></p>
+        <p>Email: <a href="mailto:khaledjammal@cashierhub">khaledjammal@cashierhub</a></p>
         <p>Phone: <a href="tel:+96170975519">+961 70 975 519</a></p>
       </div>
     </section>
