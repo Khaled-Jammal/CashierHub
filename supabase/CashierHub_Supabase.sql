@@ -1,8 +1,9 @@
 -- CashierHub Supabase schema
 -- Run once in Supabase SQL Editor.
--- Create khaledjammal2020@gmail.com in Authentication > Users with the
+-- Create khaledjammal@cashierhub.local in Authentication > Users with the
 -- application-admin password before running this file, or create it afterward.
--- Set password "hesoyamhesoyam1" in Supabase Authentication, not in this SQL file.
+-- Set password "12345678" in Supabase Authentication, not in this SQL file.
+-- CashierHub maps the username "KhaledJammal" to this hidden Auth identifier.
 
 create extension if not exists pgcrypto;
 
@@ -199,9 +200,9 @@ begin
     split_part(coalesce(new.email, 'CashierHub user'), '@', 1)
   );
 
-  if lower(coalesce(new.email, '')) = 'khaledjammal2020@gmail.com' then
+  if lower(coalesce(new.email, '')) = 'khaledjammal@cashierhub.local' then
     insert into public.profiles (id, organization_id, email, username, role, account_status)
-    values (new.id, null, new.email, 'khaledjammal2020@gmail.com', 'super_admin', 'approved')
+    values (new.id, null, new.email, 'KhaledJammal', 'super_admin', 'approved')
     on conflict (id) do update set email = excluded.email, role = 'super_admin', account_status = 'approved', updated_at = now();
     return new;
   end if;
@@ -262,16 +263,21 @@ begin
   if nullif(trim(worker_email), '') is null then
     raise exception 'Worker email is required.';
   end if;
+  if position('@' in worker_email) = 0 then
+    worker_email := lower(trim(worker_email)) || '@cashierhub.local';
+  else
+    worker_email := lower(trim(worker_email));
+  end if;
 
   insert into public.invitations (organization_id, email, invited_by)
-  values (caller_org, lower(trim(worker_email)), auth.uid())
+  values (caller_org, worker_email, auth.uid())
   on conflict (organization_id, email) do update
     set status = 'pending', invited_by = auth.uid(), accepted_at = null
   returning id into invitation_id;
 
   update public.profiles
   set organization_id = caller_org, account_status = 'approved', updated_at = now()
-  where lower(email) = lower(trim(worker_email)) and role = 'worker';
+  where lower(email) = worker_email and role = 'worker';
 
   return invitation_id;
 end;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { searchProducts } from './productSearch.js'
-import { supabase } from './supabaseClient.js'
+import { supabase, toSupabaseAuthIdentifier } from './supabaseClient.js'
 import './App.css'
 
 const api = window.electronAPI
@@ -72,7 +72,21 @@ function getSectionTitle(section) {
 function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
   const [signup, setSignup] = useState(false)
   const [accountType, setAccountType] = useState('company_admin')
-  const [email, setEmail] = useState('')
+  const [savedEmails] = useState(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('cashierhub.savedEmails') || '[]')
+      return Array.isArray(stored) ? stored.filter((item) => typeof item === 'string').slice(0, 10) : []
+    } catch {
+      return []
+    }
+  })
+  const [email, setEmail] = useState(() => {
+    try {
+      return localStorage.getItem('cashierhub.lastEmail') || ''
+    } catch {
+      return ''
+    }
+  })
   const [companyName, setCompanyName] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -117,11 +131,14 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
           <div className="auth-mobile-brand"><span className="brand-mark">C<span>H</span></span><strong>CashierHub</strong></div>
           <p className="eyebrow">{signup ? 'CREATE ACCOUNT' : 'WELCOME BACK'}</p>
           <h2>{signup ? 'Join CashierHub' : 'Sign in to your counter'}</h2>
-          <p className="auth-description">{signup ? 'Create a company or worker account using your email.' : 'Enter your email and password to continue.'}</p>
+          <p className="auth-description">{signup ? 'Create a company or worker account using a username.' : 'Enter your username and password to continue.'}</p>
           {signup && <label className="field-label">Account type<select value={accountType} onChange={(event) => setAccountType(event.target.value)}><option value="company_admin">Company administrator</option><option value="worker">Worker (free)</option></select></label>}
           {signup && accountType === 'company_admin' && <label className="field-label">Company name<input value={companyName} onChange={(event) => setCompanyName(event.target.value)} required maxLength={80} /></label>}
           {signup && <label className="field-label">Username<input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} required minLength={3} maxLength={32} /></label>}
-          <label className="field-label">Email<input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
+          <label className="field-label">Username
+            <input type="text" autoComplete="username" list="cashierhub-saved-emails" value={email} onChange={(event) => setEmail(event.target.value)} required pattern="[A-Za-z0-9._-]+" />
+            <datalist id="cashierhub-saved-emails">{savedEmails.map((savedEmail) => <option key={savedEmail} value={savedEmail} />)}</datalist>
+          </label>
           <label className="field-label">Password<input type="password" autoComplete={signup ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} /></label>
           {signup && <label className="field-label">Confirm password<input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required minLength={8} /></label>}
           {error && <div className="inline-alert error">{error}</div>}
@@ -130,7 +147,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
           <button className="text-button auth-switch" type="button" onClick={() => { setSignup(!signup); setError(''); setNotice('') }}>
             {signup ? 'Back to sign in' : 'Create a company or worker account'}
           </button>
-          {!signup && <p className="auth-note">Normal email/password sign in.</p>}
+          {!signup && <p className="auth-note">Username/password sign in.</p>}
         </form>
       </section>
     </div>
@@ -234,7 +251,16 @@ function App() {
     setLoginBusy(true)
     setAuthError('')
     try {
-      const { data: authData, error: signInError } = await supabase.auth.signInWithPassword({ email, password })
+      const normalizedEmail = String(email).trim().toLowerCase()
+      const savedEmails = JSON.parse(localStorage.getItem('cashierhub.savedEmails') || '[]')
+      const nextSavedEmails = [
+        normalizedEmail,
+        ...(Array.isArray(savedEmails) ? savedEmails : []).filter((savedEmail) => savedEmail !== normalizedEmail),
+      ].slice(0, 10)
+      localStorage.setItem('cashierhub.lastEmail', normalizedEmail)
+      localStorage.setItem('cashierhub.savedEmails', JSON.stringify(nextSavedEmails))
+      const authIdentifier = toSupabaseAuthIdentifier(normalizedEmail)
+      const { data: authData, error: signInError } = await supabase.auth.signInWithPassword({ email: authIdentifier, password })
       if (signInError) throw signInError
       const { data: profile, error: profileError } = await supabase
         .from('profiles')
@@ -274,8 +300,16 @@ function App() {
     setLoginBusy(true)
     setAuthError('')
     try {
+      const normalizedEmail = String(email).trim().toLowerCase()
+      const savedEmails = JSON.parse(localStorage.getItem('cashierhub.savedEmails') || '[]')
+      const nextSavedEmails = [
+        normalizedEmail,
+        ...(Array.isArray(savedEmails) ? savedEmails : []).filter((savedEmail) => savedEmail !== normalizedEmail),
+      ].slice(0, 10)
+      localStorage.setItem('cashierhub.lastEmail', normalizedEmail)
+      localStorage.setItem('cashierhub.savedEmails', JSON.stringify(nextSavedEmails))
       const { error: signUpError } = await supabase.auth.signUp({
-        email,
+        email: toSupabaseAuthIdentifier(normalizedEmail),
         password,
         options: {
           data: {
