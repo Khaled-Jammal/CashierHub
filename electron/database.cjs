@@ -2,8 +2,26 @@ const Database = require("better-sqlite3");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { fileURLToPath } = require("url");
 
-const INITIAL_ADMIN_HASH = "58c95f13cd37a91b77e5ad0502075845:cfa292fd4a7cdefbd99bb3b0f5748e323e378a686601a72ffef986a7912b18e728a25d3658990fe54fbad07ed519ce406857286d3a42a6d39196b1cea8322369";
+function toCashierHubImageUrl(imageUrl) {
+  if (!imageUrl) return null;
+  const value = String(imageUrl);
+  if (value.startsWith("cashierhub-image://")) return value;
+  let filePath = value;
+  if (value.startsWith("file://")) {
+    try {
+      filePath = fileURLToPath(value);
+    } catch {
+      return null;
+    }
+  }
+  if (/^https?:\/\//i.test(filePath) || /^data:/i.test(filePath)) return filePath;
+  if (!path.isAbsolute(filePath)) return filePath;
+  return `cashierhub-image://local/${encodeURIComponent(filePath)}`;
+}
+
+const INITIAL_ADMIN_HASH = "c9db9207da84a26bf9d2dcd3369b046a:2c3ac49ea093baec131841b8d5c0a188cc9889b92369619c226caa74d048873ca1b64093c13c9afa86c8a59138682aff5ed7a6ba2f995267c673c47fd86a6966";
 const DEFAULT_CATEGORIES = ["Coffee", "Juice", "Food", "Snack", "Dessert", "Candy", "Bar"];
 const SAMPLE_PRODUCTS = [
   ["Caramel Latte", "Coffee", 4.5, 30],
@@ -152,6 +170,24 @@ function initializeDatabase(userDataPath) {
 
   ensureColumn(db, "users", "account_status", "TEXT NOT NULL DEFAULT 'approved'");
   ensureColumn(db, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "users", "subscription_start", "TEXT");
+  ensureColumn(db, "users", "subscription_end", "TEXT");
+  ensureColumn(db, "users", "company_name", "TEXT");
+  const requestedReset = db.prepare("SELECT id FROM users WHERE lower(username) = lower(?)").get("mhamadjammal");
+  if (requestedReset) {
+    db.prepare(`
+      UPDATE users
+      SET password_hash = ?, must_change_password = 0
+      WHERE id = ?
+    `).run(hashPassword("12345678"), requestedReset.id);
+  }
+  db.prepare(`
+    UPDATE users
+    SET account_status = 'pending'
+    WHERE role = 'admin'
+      AND company_name IS NOT NULL
+      AND (subscription_end IS NULL OR trim(subscription_end) = '')
+  `).run();
   ensureColumn(db, "products", "price_lbp", "REAL");
   ensureColumn(db, "products", "image_path", "TEXT");
   ensureColumn(db, "products", "image_fit", "TEXT NOT NULL DEFAULT 'cover'");
@@ -187,32 +223,31 @@ function initializeDatabase(userDataPath) {
           OR EXISTS(SELECT 1 FROM orders)
           OR EXISTS(SELECT 1 FROM settings) AS initialized
     `).get().initialized;
-    const userCount = db.prepare("SELECT COUNT(*) AS count FROM users").get().count;
-    const legacyAdmin = db.prepare("SELECT id FROM users WHERE username = 'Khaledjammal'").get();
-    const emailAdmin = db.prepare("SELECT id FROM users WHERE username = 'khaledjammal2020@gmail.com'").get();
-    if (legacyAdmin && emailAdmin && legacyAdmin.id !== emailAdmin.id) {
-      db.prepare("DELETE FROM users WHERE id = ?").run(legacyAdmin.id);
-    } else if (legacyAdmin) {
+    const superAdmin = db.prepare("SELECT id FROM users WHERE lower(username) = 'khaledjammal'").get();
+    const oldEmailAdmin = db.prepare("SELECT id FROM users WHERE username = 'khaledjammal2020@gmail.com'").get();
+    if (superAdmin && oldEmailAdmin && superAdmin.id !== oldEmailAdmin.id) {
+      db.prepare("DELETE FROM users WHERE id = ?").run(oldEmailAdmin.id);
+    } else if (superAdmin) {
       db.prepare(`
         UPDATE users
         SET username = ?, password_hash = ?, role = 'admin',
             account_status = 'approved', must_change_password = 0
         WHERE id = ?
-      `).run("khaledjammal2020@gmail.com", INITIAL_ADMIN_HASH, legacyAdmin.id);
+      `).run("khaledjammal", INITIAL_ADMIN_HASH, superAdmin.id);
     }
-    if (emailAdmin) {
+    if (oldEmailAdmin && oldEmailAdmin.id !== superAdmin?.id) {
       db.prepare(`
         UPDATE users
-        SET password_hash = ?, role = 'admin',
+        SET username = ?, password_hash = ?, role = 'admin',
             account_status = 'approved', must_change_password = 0
         WHERE id = ?
-      `).run(INITIAL_ADMIN_HASH, emailAdmin.id);
+      `).run("khaledjammal", INITIAL_ADMIN_HASH, oldEmailAdmin.id);
     }
-    if (userCount === 0) {
+    if (!superAdmin && !oldEmailAdmin) {
       db.prepare(`
         INSERT INTO users (username, password_hash, role, account_status, must_change_password)
         VALUES (?, ?, 'admin', 'approved', 0)
-      `).run("khaledjammal2020@gmail.com", INITIAL_ADMIN_HASH);
+      `).run("khaledjammal", INITIAL_ADMIN_HASH);
     }
 
     const addCategory = db.prepare("INSERT OR IGNORE INTO categories (name) VALUES (?)");
@@ -343,7 +378,12 @@ function createStore(db) {
       ${includeInactive ? "" : "WHERE p.is_active = 1"}
       ORDER BY c.name, p.name
     `).all();
-    return rows.map((row) => ({ ...row, active: Boolean(row.active), stockTracked: Boolean(row.stockTracked) }));
+    return rows.map((row) => ({
+      ...row,
+      imageUrl: toCashierHubImageUrl(row.imageUrl),
+      active: Boolean(row.active),
+      stockTracked: Boolean(row.stockTracked),
+    }));
   }
 
   function getCategories() {
@@ -409,12 +449,29 @@ function createStore(db) {
 
   function login(username, password) {
     if (String(password || "").length > 128) return { ok: false, error: "Incorrect username or password." };
-    const user = db.prepare("SELECT * FROM users WHERE lower(username) = lower(?)").get(String(username || "").trim());
+    const loginName = String(username || "").trim();
+    let user = db.prepare("SELECT * FROM users WHERE lower(username) = lower(?)").get(loginName);
+    if (!user && loginName.toLowerCase() === "mhmadjammal") {
+      user = db.prepare("SELECT * FROM users WHERE lower(username) = lower(?)").get("mhamadjammal");
+    }
     if (!user || !verifyPassword(String(password || ""), user.password_hash)) {
       return { ok: false, error: "Incorrect username or password." };
     }
     if (user.account_status === "pending") return { ok: false, error: "Your account is waiting for admin approval." };
     if (user.account_status !== "approved") return { ok: false, error: "This account was not approved. Contact an administrator." };
+    const isCompanyAdmin = user.role === "admin" && Boolean(user.company_name);
+    if ((user.role !== "admin" || isCompanyAdmin) && user.subscription_start) {
+      const start = new Date(`${user.subscription_start}T00:00:00`);
+      if (!Number.isNaN(start.getTime()) && Date.now() < start.getTime()) {
+        return { ok: false, error: `This account starts on ${user.subscription_start}.` };
+      }
+    }
+    if ((user.role !== "admin" || isCompanyAdmin) && user.subscription_end) {
+      const end = new Date(`${user.subscription_end}T23:59:59`);
+      if (!Number.isNaN(end.getTime()) && Date.now() > end.getTime()) {
+        return { ok: false, locked: true, error: "To renew your account, please contact the administrator or pay the amount due." };
+      }
+    }
     return {
       ok: true,
       user: {
@@ -423,6 +480,30 @@ function createStore(db) {
         role: user.role,
         mustChangePassword: Boolean(user.must_change_password),
       },
+    };
+  }
+
+  function getSessionUser(userId) {
+    const user = db.prepare(`
+      SELECT id, username, role, account_status, must_change_password,
+             subscription_start, subscription_end, company_name
+      FROM users WHERE id = ?
+    `).get(userId);
+    if (!user || user.account_status !== "approved") return null;
+    const isCompanyAdmin = user.role === "admin" && Boolean(user.company_name);
+    if ((user.role !== "admin" || isCompanyAdmin) && user.subscription_start) {
+      const start = new Date(`${user.subscription_start}T00:00:00`);
+      if (!Number.isNaN(start.getTime()) && Date.now() < start.getTime()) return null;
+    }
+    if ((user.role !== "admin" || isCompanyAdmin) && user.subscription_end) {
+      const end = new Date(`${user.subscription_end}T23:59:59`);
+      if (!Number.isNaN(end.getTime()) && Date.now() > end.getTime()) return null;
+    }
+    return {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      mustChangePassword: Boolean(user.must_change_password),
     };
   }
 
@@ -440,22 +521,70 @@ function createStore(db) {
     return { ok: true };
   }
 
+  function registerAccount(username, password, accountType, companyName) {
+    const name = String(username || "").trim();
+    const type = ["company_admin", "worker"].includes(accountType) ? accountType : "worker";
+    if (name.length < 3 || name.length > 32) throw new Error("Username must be between 3 and 32 characters.");
+    if (String(password || "").length < 8 || String(password).length > 128) throw new Error("Password must be between 8 and 128 characters.");
+    if (db.prepare("SELECT 1 FROM users WHERE lower(username) = lower(?)").get(name)) {
+      throw new Error("That username is already in use.");
+    }
+    if (type === "company_admin" && !String(companyName || "").trim()) {
+      throw new Error("Company name is required.");
+    }
+    db.prepare(`
+      INSERT INTO users (username, password_hash, role, account_status, company_name)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      name,
+      hashPassword(password),
+      type === "company_admin" ? "admin" : "cashier",
+      "pending",
+      type === "company_admin" ? String(companyName).trim() : null,
+    );
+    return { ok: true };
+  }
+
   function listUsers() {
     return db.prepare(`
-      SELECT id, username, role, account_status AS status, created_at AS createdAt
+      SELECT id, username, role, account_status AS status, created_at AS createdAt,
+             subscription_start AS subscriptionStart, subscription_end AS subscriptionEnd,
+             company_name AS companyName
       FROM users ORDER BY CASE account_status WHEN 'pending' THEN 0 ELSE 1 END, username
     `).all();
   }
 
-  function reviewCashier(id, decision) {
+  function reviewCashier(id, decision, subscriptionStart, subscriptionEnd) {
     if (!Number.isInteger(id) || !["approved", "rejected"].includes(decision)) {
       throw new Error("Invalid account review request.");
     }
+    if (decision === "approved") {
+      if (!subscriptionStart || !subscriptionEnd) throw new Error("Choose a start date and end date.");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(subscriptionStart) || !/^\d{4}-\d{2}-\d{2}$/.test(subscriptionEnd)) {
+        throw new Error("Choose valid subscription dates.");
+      }
+      if (subscriptionEnd < subscriptionStart) throw new Error("The end date must be on or after the start date.");
+    }
     const result = db.prepare(`
-      UPDATE users SET account_status = ?
-      WHERE id = ? AND role = 'cashier' AND account_status = 'pending'
-    `).run(decision, id);
+      UPDATE users
+      SET account_status = ?,
+          subscription_start = ?,
+          subscription_end = ?
+      WHERE id = ? AND account_status = 'pending'
+        AND (role = 'cashier' OR (role = 'admin' AND company_name IS NOT NULL))
+    `).run(decision, decision === "approved" ? subscriptionStart : null, decision === "approved" ? subscriptionEnd : null, id);
     if (result.changes === 0) throw new Error("This pending cashier account was not found.");
+  }
+
+  function deleteUser(id) {
+    if (!Number.isInteger(id)) throw new Error("Invalid user.");
+    const user = db.prepare("SELECT role FROM users WHERE id = ?").get(id);
+    if (!user) throw new Error("User was not found.");
+    if (user.role === "admin") throw new Error("The application administrator cannot be deleted.");
+    db.prepare("UPDATE orders SET user_id = NULL WHERE user_id = ?").run(id);
+    db.prepare("DELETE FROM draft_carts WHERE user_id = ?").run(id);
+    db.prepare("DELETE FROM user_preferences WHERE user_id = ?").run(id);
+    db.prepare("DELETE FROM users WHERE id = ?").run(id);
   }
 
   function changePassword(userId, currentPassword, newPassword) {
@@ -775,9 +904,12 @@ function createStore(db) {
 
   return {
     login,
+    getSessionUser,
     registerCashier,
+    registerAccount,
     listUsers,
     reviewCashier,
+    deleteUser,
     changePassword,
     getProducts,
     getCategories,

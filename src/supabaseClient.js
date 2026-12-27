@@ -9,7 +9,7 @@ if (!supabaseUrl || !supabasePublishableKey) {
 
 export const supabase = createClient(supabaseUrl, supabasePublishableKey)
 
-export const CASHIERHUB_INTERNAL_DOMAIN = 'cashierhub.local'
+export const CASHIERHUB_INTERNAL_DOMAIN = 'cashierhub.app'
 
 export function toSupabaseAuthIdentifier(value) {
   const identifier = String(value || '').trim()

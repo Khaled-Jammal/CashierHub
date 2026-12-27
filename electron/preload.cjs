@@ -3,7 +3,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("electronAPI", {
   isDesktop: true,
   login: (credentials) => ipcRenderer.invoke("auth:login", credentials),
+  restoreSession: () => ipcRenderer.invoke("auth:restoreSession"),
   registerCashier: (data) => ipcRenderer.invoke("auth:registerCashier", data),
+  registerAccount: (data) => ipcRenderer.invoke("auth:registerAccount", data),
   logout: () => ipcRenderer.invoke("auth:logout"),
   changePassword: (data) => ipcRenderer.invoke("auth:changePassword", data),
   loadData: () => ipcRenderer.invoke("app:load"),
@@ -23,4 +25,5 @@ contextBridge.exposeInMainWorld("electronAPI", {
   deleteCategory: (id) => ipcRenderer.invoke("categories:delete", id),
   selectProductImage: () => ipcRenderer.invoke("products:selectImage"),
   reviewCashier: (review) => ipcRenderer.invoke("team:reviewCashier", review),
+  deleteUser: (id) => ipcRenderer.invoke("team:deleteUser", id),
 });

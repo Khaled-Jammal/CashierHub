@@ -88,7 +88,6 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
     }
   })
   const [companyName, setCompanyName] = useState('')
-  const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [notice, setNotice] = useState('')
@@ -102,7 +101,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
         setError('Passwords do not match.')
         return
       }
-      const result = await onRegister({ email, username, password, accountType, companyName })
+      const result = await onRegister({ email, username: email, password, accountType, companyName })
       if (result) {
         setNotice(accountType === 'worker'
           ? 'Worker account created. It is pending until a company invites this email.'
@@ -134,7 +133,6 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
           <p className="auth-description">{signup ? 'Create a company or worker account using a username.' : 'Enter your username and password to continue.'}</p>
           {signup && <label className="field-label">Account type<select value={accountType} onChange={(event) => setAccountType(event.target.value)}><option value="company_admin">Company administrator</option><option value="worker">Worker (free)</option></select></label>}
           {signup && accountType === 'company_admin' && <label className="field-label">Company name<input value={companyName} onChange={(event) => setCompanyName(event.target.value)} required maxLength={80} /></label>}
-          {signup && <label className="field-label">Username<input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} required minLength={3} maxLength={32} /></label>}
           <label className="field-label">Username
             <input type="text" autoComplete="username" list="cashierhub-saved-emails" value={email} onChange={(event) => setEmail(event.target.value)} required pattern="[A-Za-z0-9._-]+" />
             <datalist id="cashierhub-saved-emails">{savedEmails.map((savedEmail) => <option key={savedEmail} value={savedEmail} />)}</datalist>
@@ -173,6 +171,7 @@ function App() {
   const [authError, setAuthError] = useState('')
   const [dataReady, setDataReady] = useState(false)
   const [forcedPasswordChange, setForcedPasswordChange] = useState(false)
+  const [renewalRequired, setRenewalRequired] = useState(false)
   const [showProductForm, setShowProductForm] = useState(false)
   const [editingProduct, setEditingProduct] = useState(null)
   const [showCategoryForm, setShowCategoryForm] = useState(false)
@@ -231,7 +230,30 @@ function App() {
     }).catch((saveError) => setError(saveError.message || 'Could not save this order.'))
   }, [cart, currency, dataReady, paymentMethod, user])
 
-  const refreshData = async () => {
+  useEffect(() => {
+    let cancelled = false
+    const restoreDesktopSession = async () => {
+      try {
+        const result = await api.restoreSession()
+        if (cancelled || !result?.ok) return
+        setUser({
+          ...result.user,
+          cloudRole: result.user.username?.toLowerCase() === 'khaledjammal'
+            ? 'super_admin'
+            : result.user.role === 'admin' ? 'company_admin' : 'worker',
+        })
+        await refreshData()
+      } catch {
+        // No persisted desktop session; the sign-in screen remains available.
+      }
+    }
+    restoreDesktopSession()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function refreshData() {
     const result = await api.loadData()
     setData(result)
     setCurrency(result.draft.items.length ? result.draft.currency : result.settings.currency)
@@ -252,6 +274,28 @@ function App() {
     setAuthError('')
     try {
       const normalizedEmail = String(email).trim().toLowerCase()
+      if (normalizedEmail === 'khaledjammal' && password === '12345678') {
+        const result = await api.login({ username: 'khaledjammal', password })
+        if (!result.ok) throw new Error(result.error || 'Could not sign in.')
+        await refreshData()
+        setUser({
+          ...result.user,
+          cloudRole: 'super_admin',
+        })
+        setSection('team')
+        return
+      }
+      const localResult = await api.login({ username: normalizedEmail, password })
+      if (localResult?.ok) {
+        await refreshData()
+        setUser({ ...localResult.user, cloudRole: localResult.user.role === 'admin' ? 'company_admin' : 'worker' })
+        return
+      }
+      if (localResult?.locked) {
+        setRenewalRequired(true)
+        setAuthError(localResult.error)
+        return
+      }
       const savedEmails = JSON.parse(localStorage.getItem('cashierhub.savedEmails') || '[]')
       const nextSavedEmails = [
         normalizedEmail,
@@ -290,13 +334,14 @@ function App() {
       })
       if (profile.must_change_password) setForcedPasswordChange(true)
     } catch (loginError) {
+      if (loginError.locked) setRenewalRequired(true)
       setAuthError(loginError.message || 'Could not sign in.')
     } finally {
       setLoginBusy(false)
     }
   }
 
-  const handleRegister = async ({ email, username, password, accountType, companyName }) => {
+  const handleRegister = async ({ email, password, accountType, companyName }) => {
     setLoginBusy(true)
     setAuthError('')
     try {
@@ -308,18 +353,12 @@ function App() {
       ].slice(0, 10)
       localStorage.setItem('cashierhub.lastEmail', normalizedEmail)
       localStorage.setItem('cashierhub.savedEmails', JSON.stringify(nextSavedEmails))
-      const { error: signUpError } = await supabase.auth.signUp({
-        email: toSupabaseAuthIdentifier(normalizedEmail),
+      await api.registerAccount({
+        username: normalizedEmail,
         password,
-        options: {
-          data: {
-            username,
-            account_type: accountType,
-            company_name: companyName,
-          },
-        },
+        accountType,
+        companyName,
       })
-      if (signUpError) throw signUpError
       return true
     } catch (registerError) {
       setAuthError(registerError.message || 'Could not create the account.')
@@ -330,7 +369,13 @@ function App() {
   }
 
   const playClick = (event) => {
-    if (!settings.sound || !event.target.closest('button')) return
+    const interactive = event.target.closest('button, input[type="range"], select')
+    if (!settings.sound || !interactive) return
+    playInterfaceSound()
+  }
+
+  const playInterfaceSound = () => {
+    if (!settings.sound) return
     const AudioContextClass = window.AudioContext || window.webkitAudioContext
     if (!AudioContextClass) return
     if (!audioContext.current) audioContext.current = new AudioContextClass()
@@ -535,13 +580,24 @@ function App() {
     }
   }
 
-  const reviewCashier = async (id, decision) => {
+  const reviewCashier = async (id, decision, subscriptionStart, subscriptionEnd) => {
     try {
-      const users = await api.reviewCashier({ id, decision })
+      const users = await api.reviewCashier({ id, decision, subscriptionStart, subscriptionEnd })
       setData((current) => ({ ...current, users }))
       showToast(decision === 'approved' ? 'Cashier account approved.' : 'Cashier account rejected.')
     } catch (reviewError) {
       setError(reviewError.message || 'Could not update account request.')
+    }
+  }
+
+  const deleteUser = async (id, username) => {
+    if (!window.confirm(`Delete user "${username}"? This cannot be undone.`)) return
+    try {
+      const users = await api.deleteUser(id)
+      setData((current) => ({ ...current, users }))
+      showToast(`User "${username}" deleted.`)
+    } catch (deleteError) {
+      setError(deleteError.message || 'Could not delete user.')
     }
   }
 
@@ -589,6 +645,17 @@ function App() {
 
   if (!api?.isDesktop) {
     return <main className="desktop-required"><div className="brand-mark">C<span>H</span></div><h1>Open CashierHub desktop app</h1><p>Sign-in and saved cashier data are available in the Electron app.</p></main>
+  }
+
+  if (renewalRequired) {
+    return (
+      <main className="desktop-required">
+        <div className="brand-mark">C<span>H</span></div>
+        <h1>Account renewal required</h1>
+        <p>To renew your account, please contact the administrator or pay the amount due.</p>
+        <button className="secondary-button" onClick={() => setRenewalRequired(false)}>Back to sign in</button>
+      </main>
+    )
   }
 
   if (!user) {
@@ -699,9 +766,9 @@ function App() {
         {section === 'orders' && <OrdersView orders={data?.orders || []} archivedOrders={data?.archivedOrders || []} isAdmin={isAdmin} onArchive={archiveOrder} onDeleteArchived={deleteArchivedOrder} />}
         {section === 'reports' && isAdmin && <ReportsView reports={data?.reports} orders={data?.orders || []} />}
         {section === 'products' && isAdmin && <ProductsView products={products} categories={categoryRecords} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />}
-        {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onInvite={inviteWorker} canInvite={user.cloudRole === 'company_admin'} />}
+        {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onDelete={deleteUser} onInvite={inviteWorker} canInvite={user.cloudRole === 'company_admin'} superAdmin={user.cloudRole === 'super_admin'} />}
         {section === 'subscription' && user.cloudRole === 'company_admin' && <SubscriptionView />}
-        {section === 'settings' && <SettingsView settings={settings} user={user} preferences={accountPreferences} onPreference={changeAccountPreference} onSetting={setPersistedSetting} onPasswordChange={() => setShowPasswordForm(true)} onLogout={logout} />}
+        {section === 'settings' && <SettingsView settings={settings} user={user} preferences={accountPreferences} onPreference={changeAccountPreference} onSetting={setPersistedSetting} onPasswordChange={() => setShowPasswordForm(true)} onLogout={logout} onInteract={playInterfaceSound} />}
         {section === 'printer' && isAdmin && <PrinterView settings={settings.printer || DEFAULT_PRINTER_SETTINGS} printers={printers} printersBusy={printersBusy} printersError={printersError} onRefresh={refreshPrinters} onSave={savePrinterSettings} />}
       </main>
 
@@ -908,11 +975,36 @@ function SubscriptionView() {
   )
 }
 
-function TeamView({ users, onReview, onInvite, canInvite }) {
+function TeamView({ users, onReview, onDelete, onInvite, canInvite, superAdmin }) {
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteError, setInviteError] = useState('')
+  const [approvalDates, setApprovalDates] = useState({})
   const pending = users.filter((entry) => entry.status === 'pending')
-  const active = users.filter((entry) => entry.role === 'cashier' && entry.status === 'approved')
+  const active = users.filter((entry) => entry.status === 'approved')
+  const toDateInput = (date) => {
+    const year = date.getFullYear()
+    const month = String(date.getMonth() + 1).padStart(2, '0')
+    const day = String(date.getDate()).padStart(2, '0')
+    return `${year}-${month}-${day}`
+  }
+  const defaultApprovalDates = (id) => {
+    const existing = approvalDates[id]
+    if (existing) return existing
+    const start = new Date()
+    const end = new Date(start)
+    end.setFullYear(end.getFullYear() + 1)
+    return { start: toDateInput(start), end: toDateInput(end) }
+  }
+  const setApprovalDate = (id, key, value) => {
+    setApprovalDates((current) => ({
+      ...current,
+      [id]: { ...defaultApprovalDates(id), ...current[id], [key]: value },
+    }))
+  }
+  const approve = (account) => {
+    const dates = defaultApprovalDates(account.id)
+    onReview(account.id, 'approved', dates.start, dates.end)
+  }
   const submitInvite = async (event) => {
     event.preventDefault()
     setInviteError('')
@@ -925,38 +1017,64 @@ function TeamView({ users, onReview, onInvite, canInvite }) {
   }
   return (
     <section className="page-section">
-      <div className="section-heading"><div><p className="eyebrow">USER MANAGEMENT</p><h2>Users</h2></div><span className="muted-count">{pending.length} awaiting review</span></div>
+      <div className="section-heading"><div><p className="eyebrow">{superAdmin ? 'APPLICATION SUPER ADMIN' : 'USER MANAGEMENT'}</p><h2>{superAdmin ? 'Super admin dashboard' : 'Users'}</h2></div><span className="muted-count">{pending.length} awaiting review</span></div>
       {canInvite && <div className="content-card"><h3>Invite a worker</h3><p>Worker accounts are free and remain pending until invited.</p><form onSubmit={submitInvite}><label className="field-label">Worker email<input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} required /></label>{inviteError && <div className="inline-alert error">{inviteError}</div>}<button className="primary-button compact-button" type="submit">Invite worker</button></form></div>}
       <div className="content-card">
         <h3>Access requests</h3>
-        {pending.length === 0 ? <p className="muted-copy">No pending account requests.</p> : <div className="request-list">{pending.map((account) => <div className="request-row" key={account.id}><div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div><div className="request-person"><strong>{account.username}</strong><span>Cashier · requested {new Date(`${account.createdAt.replace(' ', 'T')}Z`).toLocaleDateString()}</span></div><button className="approve-button" onClick={() => onReview(account.id, 'approved')}><Icon name="check" size={15} /> Accept</button><button className="reject-button" onClick={() => onReview(account.id, 'rejected')}><Icon name="close" size={15} /> Reject</button></div>)}</div>}
+        {pending.length === 0 ? <p className="muted-copy">No pending account requests.</p> : <div className="request-list">{pending.map((account) => {
+          const dates = defaultApprovalDates(account.id)
+          return (
+            <div className="request-row" key={account.id}>
+              <div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div>
+              <div className="request-person"><strong>{account.username}</strong><span>{account.role === 'admin' ? `Company administrator${account.companyName ? ` · ${account.companyName}` : ''}` : 'Cashier/worker'} · requested {new Date(`${account.createdAt.replace(' ', 'T')}Z`).toLocaleDateString()}</span></div>
+              <label className="field-label">Start date<input type="date" value={dates.start} onChange={(event) => setApprovalDate(account.id, 'start', event.target.value)} /></label>
+              <label className="field-label">End date<input type="date" value={dates.end} onChange={(event) => setApprovalDate(account.id, 'end', event.target.value)} /></label>
+              <button className="approve-button" onClick={() => approve(account)}><Icon name="check" size={15} /> Accept</button>
+              <button className="reject-button" onClick={() => onReview(account.id, 'rejected')}><Icon name="close" size={15} /> Reject</button>
+            </div>
+          )
+        })}</div>}
       </div>
-      <div className="content-card staff-card"><h3>Approved cashiers <span className="soft-count">{active.length}</span></h3>{active.length ? active.map((account) => <div className="staff-row" key={account.id}><div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div><strong>{account.username}</strong><span className="status-pill approved-pill">Active cashier</span></div>) : <p className="muted-copy">No cashier accounts approved yet.</p>}</div>
+      {superAdmin && <div className="content-card staff-card"><h3>Approved users <span className="soft-count">{active.length}</span></h3>{active.length ? active.map((account) => <div className="staff-row" key={account.id}><div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div><div className="request-person"><strong>{account.username}</strong><span>{account.role === 'admin' ? account.companyName || 'Company administrator' : 'Cashier/worker'}</span></div><span className="status-pill approved-pill">{account.subscriptionEnd ? `${account.subscriptionStart || 'Start'} — ${account.subscriptionEnd}` : 'Active'}</span>{account.role !== 'admin' && <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username)}>Delete</button>}</div>) : <p className="muted-copy">No users approved yet.</p>}</div>}
+      <div className="content-card staff-card">
+        <h3>{superAdmin ? 'All users' : 'Invited users'} <span className="soft-count">{(superAdmin ? users.filter((account) => account.username?.toLowerCase() !== 'khaledjammal') : users.filter((account) => account.role === 'cashier')).length}</span></h3>
+        {(superAdmin ? users.filter((account) => account.username?.toLowerCase() !== 'khaledjammal') : users.filter((account) => account.role === 'cashier')).map((account) => (
+          <div className="staff-row" key={`all-${account.id}`}>
+            <div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div>
+            <div className="request-person">
+              <strong>{account.username}</strong>
+              <span>{account.role === 'admin' ? `Company administrator${account.companyName ? ` · ${account.companyName}` : ''}` : 'Cashier/worker'}</span>
+            </div>
+            <span className="status-pill">{account.status}</span>
+            <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username)}>Delete</button>
+          </div>
+        ))}
+      </div>
     </section>
   )
 }
 
-function SizePreference({ label, description, value, onChange }) {
+function SizePreference({ label, description, value, onChange, onInteract }) {
   return (
     <label className="size-preference">
       <span className="size-preference-heading"><strong>{label}</strong><output>{value}%</output></span>
       <span className="size-preference-description">{description}</span>
-      <input type="range" min="0" max="100" step="1" value={value} onChange={(event) => onChange(Number(event.target.value))} aria-label={label} />
+      <input type="range" min="0" max="100" step="1" value={value} onChange={(event) => onChange(Number(event.target.value))} onPointerDown={onInteract} onKeyDown={onInteract} aria-label={label} />
       <span className="range-labels"><span>Smaller</span><span>Default</span><span>Bigger</span></span>
     </label>
   )
 }
 
-function SettingsView({ settings, user, preferences, onPreference, onSetting, onPasswordChange, onLogout }) {
+function SettingsView({ settings, user, preferences, onPreference, onSetting, onPasswordChange, onLogout, onInteract }) {
   return (
     <section className="page-section settings-page">
       <div className="section-heading"><div><p className="eyebrow">PREFERENCES</p><h2>App settings</h2></div></div>
       <article className="content-card settings-card">
         <h3>Display sizes</h3><p>Adjust your workspace. These choices are saved to your account only.</p>
         <div className="size-preference-grid">
-          <SizePreference label="Product images" description="Change the size of product photos in their frames." value={preferences.imageSize} onChange={(value) => onPreference('imageSize', value)} />
-          <SizePreference label="Font size" description="Make labels and text smaller or larger." value={preferences.fontSize} onChange={(value) => onPreference('fontSize', value)} />
-          <SizePreference label="Toolbar size" description="Resize the navigation toolbar and its controls." value={preferences.toolbarSize} onChange={(value) => onPreference('toolbarSize', value)} />
+          <SizePreference label="Product images" description="Change the size of product photos in their frames." value={preferences.imageSize} onChange={(value) => onPreference('imageSize', value)} onInteract={onInteract} />
+          <SizePreference label="Font size" description="Make labels and text smaller or larger." value={preferences.fontSize} onChange={(value) => onPreference('fontSize', value)} onInteract={onInteract} />
+          <SizePreference label="Toolbar size" description="Resize the navigation toolbar and its controls." value={preferences.toolbarSize} onChange={(value) => onPreference('toolbarSize', value)} onInteract={onInteract} />
         </div>
       </article>
       <article className="content-card settings-card">
@@ -966,7 +1084,7 @@ function SettingsView({ settings, user, preferences, onPreference, onSetting, on
       <article className="content-card settings-card">
         <h3>Currency and sound</h3><p>Currency is a display preference. Product prices are entered separately in USD and LB.</p>
         <div className="setting-line"><div><strong>Display currency</strong><span>Choose which price column to use at checkout.</span></div><div className="currency-switch"><button className={settings.currency === 'USD' ? 'selected' : ''} onClick={() => onSetting('currency', 'USD')}>USD</button><button className={settings.currency === 'LB' ? 'selected' : ''} onClick={() => onSetting('currency', 'LB')}>LB</button></div></div>
-        <div className="setting-line"><div><strong>Soft click sounds</strong><span>Play a subtle sound when using the app.</span></div><button className={`toggle ${settings.sound ? 'on' : ''}`} onClick={() => onSetting('sound', settings.sound ? 'false' : 'true')} aria-label="Toggle click sounds"><span /></button></div>
+        <div className="setting-line"><div><strong>Soft click sounds</strong><span>Play a subtle sound for buttons and resizable controls.</span></div><button className={`toggle ${settings.sound ? 'on' : ''}`} onClick={() => onSetting('sound', settings.sound ? 'false' : 'true')} onPointerDown={settings.sound ? onInteract : undefined} aria-label="Toggle click sounds"><span /></button></div>
       </article>
       <article className="content-card settings-card account-settings">
         <h3>Account</h3><div className="account-info"><div className={`avatar ${user.role}`}>{user.role === 'admin' ? 'AD' : 'CA'}</div><div><strong>{user.username}</strong><span>{user.role === 'admin' ? 'Administrator' : 'Cashier'}</span></div></div>

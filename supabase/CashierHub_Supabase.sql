@@ -1,6 +1,6 @@
 -- CashierHub Supabase schema
 -- Run once in Supabase SQL Editor.
--- Create khaledjammal@cashierhub.local in Authentication > Users with the
+-- Create khaledjammal@cashierhub.app in Authentication > Users with the
 -- application-admin password before running this file, or create it afterward.
 -- Set password "12345678" in Supabase Authentication, not in this SQL file.
 -- CashierHub maps the username "KhaledJammal" to this hidden Auth identifier.
@@ -173,9 +173,13 @@ create table if not exists public.subscriptions (
   plan_id text not null references public.subscription_plans(id),
   status text not null default 'contact_required'
     check (status in ('contact_required', 'pending', 'active', 'expired', 'disabled')),
+  starts_at timestamptz,
   expires_at timestamptz,
   updated_at timestamptz not null default now()
 );
+
+alter table public.subscriptions
+  add column if not exists starts_at timestamptz;
 
 create or replace function public.current_org_id()
 returns uuid language sql stable security definer set search_path = public
@@ -200,7 +204,7 @@ begin
     split_part(coalesce(new.email, 'CashierHub user'), '@', 1)
   );
 
-  if lower(coalesce(new.email, '')) = 'khaledjammal@cashierhub.local' then
+  if lower(coalesce(new.email, '')) = 'khaledjammal@cashierhub.app' then
     insert into public.profiles (id, organization_id, email, username, role, account_status)
     values (new.id, null, new.email, 'KhaledJammal', 'super_admin', 'approved')
     on conflict (id) do update set email = excluded.email, role = 'super_admin', account_status = 'approved', updated_at = now();
@@ -213,7 +217,7 @@ begin
     returning id into org_id;
 
     insert into public.profiles (id, organization_id, email, username, role, account_status)
-    values (new.id, org_id, new.email, display_name, 'company_admin', 'approved');
+    values (new.id, org_id, new.email, display_name, 'company_admin', 'pending');
 
     insert into public.subscriptions (organization_id, plan_id, status)
     values (org_id, 'company_yearly', 'contact_required');
@@ -264,7 +268,7 @@ begin
     raise exception 'Worker email is required.';
   end if;
   if position('@' in worker_email) = 0 then
-    worker_email := lower(trim(worker_email)) || '@cashierhub.local';
+    worker_email := lower(trim(worker_email)) || '@cashierhub.app';
   else
     worker_email := lower(trim(worker_email));
   end if;
@@ -280,6 +284,49 @@ begin
   where lower(email) = worker_email and role = 'worker';
 
   return invitation_id;
+end;
+$$;
+
+create or replace function public.approve_company(
+  company_profile_id uuid,
+  starts_at timestamptz,
+  expires_at timestamptz
+)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare
+  company_org uuid;
+begin
+  if not public.is_super_admin() then
+    raise exception 'Only the application administrator can approve companies.';
+  end if;
+  if expires_at <= starts_at then
+    raise exception 'Subscription end must be after its start.';
+  end if;
+
+  select organization_id into company_org
+  from public.profiles
+  where id = company_profile_id and role = 'company_admin';
+
+  if company_org is null then
+    raise exception 'Company administrator not found.';
+  end if;
+
+  update public.profiles
+  set account_status = 'approved', updated_at = now()
+  where id = company_profile_id;
+
+  insert into public.subscriptions (
+    organization_id, plan_id, status, starts_at, expires_at
+  )
+  values (
+    company_org, 'company_yearly', 'active', starts_at, expires_at
+  )
+  on conflict (organization_id) do update
+  set status = 'active',
+      starts_at = excluded.starts_at,
+      expires_at = excluded.expires_at,
+      updated_at = now();
 end;
 $$;
 
@@ -357,6 +404,7 @@ grant select, insert, update, delete on public.categories, public.products, publ
   public.order_items, public.settings, public.draft_carts, public.user_preferences,
   public.invitations to authenticated;
 grant execute on function public.invite_worker(text) to authenticated;
+grant execute on function public.approve_company(uuid,timestamptz,timestamptz) to authenticated;
 
 -- Supabase Realtime: add only tables that are not already published.
 do $$
@@ -373,5 +421,49 @@ begin
       execute format('alter publication supabase_realtime add table public.%I', table_name);
     end if;
   end loop;
+end;
+$$;
+
+-- Optional application-admin profile backfill.
+-- Create khaledjammal@cashierhub.app in Authentication > Users first and set
+-- password 12345678 there. This block does not create or modify Auth credentials.
+do $$
+declare
+  admin_email constant text := 'khaledjammal@cashierhub.app';
+  admin_id uuid;
+begin
+  select id into admin_id
+  from auth.users
+  where lower(trim(coalesce(email, ''))) = admin_email
+  limit 1;
+
+  if admin_id is not null then
+    insert into public.profiles (
+      id, organization_id, email, username, role, account_status, must_change_password
+    )
+    values (
+      admin_id, null, admin_email, 'KhaledJammal', 'super_admin', 'approved', false
+    )
+    on conflict (id) do update
+    set email = excluded.email,
+        username = excluded.username,
+        organization_id = null,
+        role = 'super_admin',
+        account_status = 'approved',
+        must_change_password = false,
+        updated_at = now();
+  end if;
+end;
+$$;
+
+-- Optional: run "set cashierhub.cleanup_pending = 'on';" in the same SQL Editor
+-- session, then rerun this file. The cleanup below is off by default.
+do $$
+begin
+  if coalesce(current_setting('cashierhub.cleanup_pending', true), 'off') = 'on' then
+    delete from public.account_requests where status = 'pending';
+    delete from public.invitations where status = 'pending';
+    delete from public.profiles where account_status = 'pending';
+  end if;
 end;
 $$;

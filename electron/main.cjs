@@ -1,13 +1,40 @@
-const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, protocol } = require("electron");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { pathToFileURL } = require("url");
 const { initializeDatabase, createStore } = require("./database.cjs");
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: "cashierhub-image", privileges: { secure: true, standard: true, supportFetchAPI: true, corsEnabled: true } },
+]);
 
 let database;
 let store;
 const sessions = new Map();
+let sessionFilePath;
+
+function readPersistedSession() {
+  if (!sessionFilePath) return null;
+  try {
+    return JSON.parse(fs.readFileSync(sessionFilePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedSession(session) {
+  if (!sessionFilePath) return;
+  fs.writeFileSync(sessionFilePath, JSON.stringify(session), "utf8");
+}
+
+function clearPersistedSession() {
+  if (!sessionFilePath) return;
+  try {
+    fs.unlinkSync(sessionFilePath);
+  } catch {
+    // The session file may already be absent.
+  }
+}
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -141,12 +168,33 @@ function requireAdmin(event) {
 function registerHandlers() {
   ipcMain.handle("auth:login", (event, credentials) => {
     const result = store.login(credentials?.username, credentials?.password);
-    if (result.ok) sessions.set(event.sender.id, result.user);
+    if (result.ok) {
+      sessions.set(event.sender.id, result.user);
+      writePersistedSession(result.user);
+    }
     return result;
   });
+  ipcMain.handle("auth:restoreSession", (event) => {
+    const persisted = readPersistedSession();
+    if (!persisted?.id) return { ok: false };
+    const restored = store.getSessionUser(persisted.id);
+    if (!restored) {
+      clearPersistedSession();
+      return { ok: false };
+    }
+    sessions.set(event.sender.id, restored);
+    return { ok: true, user: restored };
+  });
   ipcMain.handle("auth:registerCashier", (_event, data) => store.registerCashier(data?.username, data?.password));
+  ipcMain.handle("auth:registerAccount", (_event, data) => store.registerAccount(
+    data?.username,
+    data?.password,
+    data?.accountType,
+    data?.companyName,
+  ));
   ipcMain.handle("auth:logout", (event) => {
     sessions.delete(event.sender.id);
+    clearPersistedSession();
   });
   ipcMain.handle("auth:changePassword", (event, data) => {
     const session = getSession(event);
@@ -288,11 +336,16 @@ function registerHandlers() {
     fs.mkdirSync(imageFolder, { recursive: true });
     const destination = path.join(imageFolder, `${crypto.randomBytes(16).toString("hex")}${extension}`);
     fs.copyFileSync(sourcePath, destination);
-    return pathToFileURL(destination).href;
+    return `cashierhub-image://local/${encodeURIComponent(destination)}`;
   });
   ipcMain.handle("team:reviewCashier", (event, review) => {
     requireAdmin(event);
-    store.reviewCashier(review?.id, review?.decision);
+    store.reviewCashier(review?.id, review?.decision, review?.subscriptionStart, review?.subscriptionEnd);
+    return store.listUsers();
+  });
+  ipcMain.handle("team:deleteUser", (event, id) => {
+    requireAdmin(event);
+    store.deleteUser(id);
     return store.listUsers();
   });
   ipcMain.handle("categories:save", (event, category) => {
@@ -339,8 +392,26 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  protocol.handle("cashierhub-image", async (request) => {
+    const requestUrl = new URL(request.url);
+    if (requestUrl.hostname !== "local") return new Response("Not found", { status: 404 });
+    const filePath = decodeURIComponent(requestUrl.pathname.slice(1));
+    if (!filePath || !fs.existsSync(filePath)) return new Response("Not found", { status: 404 });
+    const extension = path.extname(filePath).toLowerCase();
+    const contentTypes = {
+      ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".webp": "image/webp",
+      ".gif": "image/gif",
+    };
+    return new Response(await fs.promises.readFile(filePath), {
+      headers: { "Content-Type": contentTypes[extension] || "application/octet-stream" },
+    });
+  });
   database = initializeDatabase(app.getPath("userData"));
   store = createStore(database);
+  sessionFilePath = path.join(app.getPath("userData"), "session.json");
   registerHandlers();
   createWindow();
 });
