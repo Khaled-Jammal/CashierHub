@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { searchProducts } from './productSearch.js'
 import { supabase, toSupabaseAuthIdentifier } from './supabaseClient.js'
-import { getProfile, loadCloudData, checkoutCloud, deleteCloudAccount, saveCloudProduct, deleteCloudProduct, saveCloudCategory, deleteCloudCategory, setCloudSetting, setCloudPreference } from './cloudAdapter.js'
+import { getProfile, loadCloudData, getCloudReports, checkoutCloud, deleteCloudAccount, saveCloudProduct, deleteCloudProduct, saveCloudCategory, deleteCloudCategory, setCloudSetting, setCloudPreference, setCloudPrinterSettings } from './cloudAdapter.js'
 import './App.css'
 
 const api = window.electronAPI
@@ -234,7 +234,7 @@ function App() {
       }, { onConflict: 'organization_id,user_id' }).then(({ error }) => {
         if (error) setError(error.message || 'Could not save this draft.')
       })
-    } else {
+    } else if (!user.cloudSession) {
       api.saveDraft({
         items: cart.map(({ id, quantity }) => ({ id, quantity })),
         currency,
@@ -274,10 +274,24 @@ function App() {
 
   async function refreshData(cloudProfile = null) {
     const result = cloudProfile ? await loadCloudData(cloudProfile) : await api.loadData()
+    if (cloudProfile) {
+      const localPrinter = await api.getLocalPrinterSettings()
+      result.settings = {
+        ...result.settings,
+        printer: { ...result.settings.printer, enabled: localPrinter.enabled, printerName: localPrinter.printerName },
+      }
+    }
     setData(result)
     setCurrency(result.draft.items.length ? result.draft.currency : result.settings.currency)
     setPaymentMethod(result.draft.paymentMethod)
-    setAccountPreferences(result.preferences || DEFAULT_ACCOUNT_PREFERENCES)
+    const preferences = { ...(result.preferences || DEFAULT_ACCOUNT_PREFERENCES) }
+    if (cloudProfile && !cloudProfile.organization_id) {
+      for (const key of Object.keys(DEFAULT_ACCOUNT_PREFERENCES)) {
+        const saved = localStorage.getItem(`cashierhub.preference.${cloudProfile.id}.${key}`)
+        if (saved != null && Number.isFinite(Number(saved))) preferences[key] = Number(saved)
+      }
+    }
+    setAccountPreferences(preferences)
     const restoredCart = result.draft.items
       .map((saved) => {
         const product = result.products.find((entry) => entry.id === saved.id)
@@ -293,18 +307,6 @@ function App() {
     setAuthError('')
     try {
       const normalizedEmail = String(email).trim().toLowerCase()
-      if (normalizedEmail === 'khaledjammal@cashierhub' && password === '12345678') {
-        const result = await api.login({ username: 'khaledjammal@cashierhub', password })
-        if (!result.ok) throw new Error(result.error || 'Could not sign in.')
-        await refreshData()
-        setUser({
-          ...result.user,
-          cloudRole: 'super_admin',
-          organizationId: null,
-        })
-        setSection('team')
-        return
-      }
       const savedEmails = JSON.parse(localStorage.getItem('cashierhub.savedEmails') || '[]')
       const nextSavedEmails = [
         normalizedEmail,
@@ -422,6 +424,7 @@ function App() {
     setError('')
     try {
       if (user.cloudSession) {
+        if (!user.organizationId) return
         await setCloudSetting(user, key, value)
         setData((current) => ({ ...current, settings: { ...current.settings, [key]: value } }))
         if (key === 'currency') setCurrency(value)
@@ -438,7 +441,13 @@ function App() {
   const savePrinterSettings = async (printerSettings) => {
     setError('')
     try {
-      const printer = await api.setPrinterSettings(printerSettings)
+      let printer
+      if (user.cloudSession) {
+        if (user.organizationId) await setCloudPrinterSettings(user, printerSettings)
+        printer = await api.setLocalPrinterSettings(printerSettings)
+      } else {
+        printer = await api.setPrinterSettings(printerSettings)
+      }
       setData((current) => ({ ...current, settings: { ...current.settings, printer } }))
       showToast('Printer settings saved.')
       return true
@@ -489,6 +498,13 @@ function App() {
             currency,
             paymentMethod,
           })
+      if (user.cloudSession && settings.printer?.enabled) {
+        try {
+          await api.printReceipt({ ...result.receipt, cashier: user.username }, settings.printer)
+        } catch (printError) {
+          result.printError = printError.message || 'The receipt could not be printed.'
+        }
+      }
       setCart([])
       if (user.cloudSession) {
         await refreshData(await getProfile(user.id))
@@ -599,10 +615,14 @@ function App() {
   const changeAccountPreference = (key, value) => {
     const nextValue = Math.min(100, Math.max(0, Math.round(Number(value))))
     setAccountPreferences((current) => ({ ...current, [key]: nextValue }))
-    if (user.cloudSession) {
+    if (user.cloudSession && user.organizationId) {
       setCloudPreference(user, key, nextValue).catch((preferenceError) => {
         setError(preferenceError.message || 'Could not save your display preference.')
       })
+      return
+    }
+    if (user.cloudSession) {
+      localStorage.setItem(`cashierhub.preference.${user.id}.${key}`, String(nextValue))
       return
     }
     api.setUserPreference({ key, value: nextValue }).catch((preferenceError) => {
@@ -631,7 +651,7 @@ function App() {
     if (!window.confirm(`Move order #${order.id} to the archive?`)) return
     try {
       if (user.cloudSession) {
-        const { error } = await supabase.from('orders').update({ archived: true }).eq('id', order.id).eq('organization_id', user.organizationId)
+        const { error } = await supabase.rpc('archive_order', { target_order_id: order.id })
         if (error) throw error
         await refreshData(await getProfile(user.id))
         showToast(`Order #${order.id} moved to the archive.`)
@@ -649,10 +669,7 @@ function App() {
     if (!window.confirm(`Permanently delete archived order #${order.id}? This cannot be undone.`)) return
     try {
       if (user.cloudSession) {
-        const { error: deleteError } = await supabase.from('orders').delete()
-          .eq('id', order.id)
-          .eq('organization_id', user.organizationId)
-          .eq('archived', true)
+        const { error: deleteError } = await supabase.rpc('delete_archived_order', { target_order_id: order.id })
         if (deleteError) throw deleteError
         await refreshData(await getProfile(user.id))
         showToast(`Archived order #${order.id} permanently deleted.`)
@@ -710,7 +727,7 @@ function App() {
   const inviteWorker = async (email) => {
     const { error: inviteError } = await supabase.rpc('invite_worker', { worker_email: email })
     if (inviteError) throw inviteError
-    showToast(`Invitation sent/registered for ${email}.`)
+    showToast(`Invitation recorded for ${email}. They can sign up using that email.`)
   }
 
   const changePassword = async (event) => {
@@ -875,7 +892,7 @@ function App() {
         )}
 
         {section === 'orders' && <OrdersView orders={data?.orders || []} archivedOrders={data?.archivedOrders || []} isAdmin={isAdmin} onArchive={archiveOrder} onDeleteArchived={deleteArchivedOrder} />}
-        {section === 'reports' && isAdmin && <ReportsView reports={data?.reports} orders={data?.orders || []} />}
+        {section === 'reports' && isAdmin && <ReportsView reports={data?.reports} orders={data?.orders || []} profile={user} isCloud={!!user.cloudSession} />}
         {section === 'products' && isAdmin && <ProductsView products={products} categories={categoryRecords} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />}
         {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onDelete={deleteUser} onInvite={inviteWorker} canInvite={user.cloudRole === 'company_admin'} superAdmin={user.cloudRole === 'super_admin'} protectedUserId={user.id} />}
         {section === 'subscription' && user.cloudRole === 'company_admin' && <SubscriptionView />}
@@ -883,7 +900,7 @@ function App() {
         {section === 'printer' && isAdmin && <PrinterView settings={settings.printer || DEFAULT_PRINTER_SETTINGS} printers={printers} printersBusy={printersBusy} printersError={printersError} onRefresh={refreshPrinters} onSave={savePrinterSettings} />}
       </main>
 
-      {showProductForm && <ProductForm product={editingProduct} categories={categories} onClose={() => { setShowProductForm(false); setEditingProduct(null) }} onSave={saveProduct} />}
+      {showProductForm && <ProductForm product={editingProduct} categories={categories} isCloud={!!user.cloudSession} onClose={() => { setShowProductForm(false); setEditingProduct(null) }} onSave={saveProduct} />}
       {showCategoryForm && <CategoryForm category={editingCategory} onClose={() => { setShowCategoryForm(false); setEditingCategory(null) }} onSave={saveCategory} />}
       {showPasswordForm && <PasswordForm forced={forcedPasswordChange} error={error} onClose={() => setShowPasswordForm(false)} onSubmit={changePassword} />}
       {forcedPasswordChange && !showPasswordForm && <PasswordForm forced error={error} onClose={() => {}} onSubmit={changePassword} />}
@@ -920,7 +937,7 @@ function OrdersView({ orders, archivedOrders, isAdmin, onArchive, onDeleteArchiv
   )
 }
 
-function ReportsView({ reports, orders }) {
+function ReportsView({ reports, orders, profile, isCloud }) {
   const [selectedDate, setSelectedDate] = useState(() => {
     const now = new Date()
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
@@ -932,7 +949,7 @@ function ReportsView({ reports, orders }) {
 
   useEffect(() => {
     let active = true
-    api.getReports({ date: selectedDate, period })
+    (isCloud ? getCloudReports(profile, selectedDate, period) : api.getReports({ date: selectedDate, period }))
       .then((result) => {
         if (!active) return
         setReportData(result)
@@ -940,7 +957,7 @@ function ReportsView({ reports, orders }) {
       })
       .catch((error) => { if (active) setReportError(error.message || 'Could not load this report.') })
     return () => { active = false }
-  }, [period, reports, selectedDate])
+  }, [isCloud, period, profile, reports, selectedDate])
 
   const report = reportData || reports || {}
   const allSales = report.sales || []
@@ -1229,7 +1246,7 @@ function PrinterView({ settings, printers, printersBusy, printersError, onRefres
     try {
       const saved = await onSave(draft)
       if (!saved) return
-      await api.testPrinter()
+      await api.testPrinter(draft)
       setTestNotice('Test receipt sent to the printer.')
     } catch (printerError) {
       setTestError(printerError.message || 'Could not print the test receipt.')
@@ -1345,7 +1362,7 @@ function PrinterView({ settings, printers, printersBusy, printersError, onRefres
   )
 }
 
-function ProductForm({ product, categories, onClose, onSave }) {
+function ProductForm({ product, categories, isCloud, onClose, onSave }) {
   const [imageUrl, setImageUrl] = useState(product?.imageUrl || '')
   const [imageFit, setImageFit] = useState(product?.imageFit || 'cover')
   const [error, setError] = useState('')
@@ -1353,7 +1370,7 @@ function ProductForm({ product, categories, onClose, onSave }) {
 
   const chooseImage = async () => {
     try {
-      const selected = await api.selectProductImage()
+      const selected = await api.selectProductImage({ cloud: isCloud })
       if (selected) setImageUrl(selected)
     } catch (imageError) {
       setError(imageError.message || 'Could not select an image.')

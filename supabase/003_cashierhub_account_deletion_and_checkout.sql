@@ -137,6 +137,10 @@ declare
   selected_price numeric(18,2);
   order_id bigint;
   order_total numeric(18,2) := 0;
+  total_usd numeric(18,2) := 0;
+  total_lbp numeric(18,2) := 0;
+  has_lbp boolean := true;
+  receipt_items jsonb := '[]'::jsonb;
 begin
   select * into caller
   from public.profiles
@@ -184,7 +188,7 @@ begin
       raise exception 'Insufficient stock for %.', product.name;
     end if;
 
-    selected_price := case when p_currency = 'USD' then product.price else product.price_lbp end;
+    selected_price := case when p_currency = 'USD' then product.price else round(product.price_lbp) end;
     if selected_price is null then
       raise exception 'Set a % price for % before charging.', p_currency, product.name;
     end if;
@@ -201,6 +205,18 @@ begin
       caller.organization_id, order_id, product.id, product.name, item.quantity, selected_price
     );
     order_total := order_total + selected_price * item.quantity;
+    total_usd := total_usd + product.price * item.quantity;
+    if product.price_lbp is not null then
+      total_lbp := total_lbp + round(product.price_lbp) * item.quantity;
+    else
+      has_lbp := false;
+    end if;
+    receipt_items := receipt_items || jsonb_build_array(jsonb_build_object(
+      'id', product.id,
+      'name', product.name,
+      'quantity', item.quantity,
+      'price', selected_price
+    ));
   end loop;
 
   update public.orders
@@ -208,7 +224,18 @@ begin
   where id = order_id;
 
   return jsonb_build_object(
-    'receipt', jsonb_build_object('id', order_id, 'total', order_total),
+    'receipt', jsonb_build_object(
+      'id', order_id,
+      'total', order_total,
+      'currency', p_currency,
+      'paymentMethod', p_payment_method,
+      'createdAt', now(),
+      'items', receipt_items,
+      'totals', jsonb_build_object(
+        'USD', total_usd,
+        'LB', case when has_lbp then total_lbp else null end
+      )
+    ),
     'products', '[]'::jsonb,
     'orders', '[]'::jsonb
   );

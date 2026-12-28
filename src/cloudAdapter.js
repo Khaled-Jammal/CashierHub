@@ -48,6 +48,16 @@ function booleanSetting(rows, key) {
   return settingValue(rows, key) !== 'false'
 }
 
+async function fetchAll(query) {
+  const rows = []
+  for (let start = 0; ; start += 1000) {
+    const { data, error } = await query.range(start, start + 999)
+    if (error) throw error
+    rows.push(...(data || []))
+    if (!data || data.length < 1000) return { data: rows, error: null }
+  }
+}
+
 export async function getProfile(userId) {
   const { data, error } = await supabase
     .from('profiles')
@@ -60,10 +70,10 @@ export async function getProfile(userId) {
 
 export async function loadCloudData(profile) {
   if (profile.role === 'super_admin') {
-    const { data: users, error: usersError } = await supabase
+    const { data: users, error: usersError } = await fetchAll(supabase
       .from('profiles')
       .select('id,email,username,role,account_status,organization_id,created_at')
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }))
     if (usersError) throw usersError
     return {
       products: [],
@@ -87,16 +97,17 @@ export async function loadCloudData(profile) {
 
   if (!profile.organization_id) throw new Error('This account is not attached to an organization.')
 
-  const [categoriesResult, productsResult, settingsResult, preferencesResult, draftResult, ordersResult] = await Promise.all([
-    supabase.from('categories').select('id,name').eq('organization_id', profile.organization_id).order('name'),
-    supabase.from('products').select('id,name,price,price_lbp,stock,category_id,image_path,image_fit,is_active,stock_tracked').eq('organization_id', profile.organization_id).eq('is_active', true).order('name'),
+  const [categoriesResult, productsResult, settingsResult, preferencesResult, draftResult, ordersResult, usersResult] = await Promise.all([
+    fetchAll(supabase.from('categories').select('id,name').eq('organization_id', profile.organization_id).order('name')),
+    fetchAll(supabase.from('products').select('id,name,price,price_lbp,stock,category_id,image_path,image_fit,is_active,stock_tracked').eq('organization_id', profile.organization_id).eq('is_active', true).order('name')),
     supabase.from('settings').select('setting_key,setting_value').eq('organization_id', profile.organization_id),
     supabase.from('user_preferences').select('preference_key,preference_value').eq('organization_id', profile.organization_id).eq('user_id', profile.id),
     supabase.from('draft_carts').select('items_json,currency,payment_method').eq('organization_id', profile.organization_id).eq('user_id', profile.id).maybeSingle(),
-    supabase.from('orders').select('id,total,status,currency,payment_method,archived,created_at,user_id,order_items(id,product_id,product_name,quantity,price)').eq('organization_id', profile.organization_id).order('created_at', { ascending: false }),
+    fetchAll(supabase.from('orders').select('id,total,status,currency,payment_method,archived,created_at,user_id,order_items(id,product_id,product_name,quantity,price)').eq('organization_id', profile.organization_id).order('created_at', { ascending: false })),
+    fetchAll(supabase.from('profiles').select('id,username,email,role,account_status,created_at').eq('organization_id', profile.organization_id).order('created_at', { ascending: false })),
   ])
 
-  for (const result of [categoriesResult, productsResult, settingsResult, preferencesResult, draftResult, ordersResult]) {
+  for (const result of [categoriesResult, productsResult, settingsResult, preferencesResult, draftResult, ordersResult, usersResult]) {
     if (result.error) throw result.error
   }
 
@@ -121,8 +132,8 @@ export async function loadCloudData(profile) {
     theme: settingValue(settingsRows, 'theme'),
     sound: booleanSetting(settingsRows, 'sound'),
     printer: {
-      enabled: booleanSetting(settingsRows, 'printerEnabled') === false ? false : settingValue(settingsRows, 'printerEnabled') === 'true',
-      printerName: settingValue(settingsRows, 'printerName'),
+      enabled: false,
+      printerName: '',
       paperWidth: settingValue(settingsRows, 'receiptPaperWidth'),
       companyName: settingValue(settingsRows, 'receiptCompanyName'),
       footerLine1: settingValue(settingsRows, 'receiptFooterLine1'),
@@ -147,6 +158,7 @@ export async function loadCloudData(profile) {
     paymentMethod: draftRow?.payment_method || 'Card',
   }
 
+  const usernameById = new Map((usersResult.data || []).map((entry) => [entry.id, entry.username || entry.email]))
   const allOrders = (ordersResult.data || []).map((order) => ({
     id: order.id,
     total: Number(order.total),
@@ -155,26 +167,24 @@ export async function loadCloudData(profile) {
     paymentMethod: order.payment_method,
     archived: order.archived,
     createdAt: order.created_at,
+    cashier: usernameById.get(order.user_id) || '',
+    lines: (order.order_items || []).map((item) => ({
+      id: item.product_id || 0,
+      name: item.product_name || 'Deleted product',
+      quantity: item.quantity,
+      price: Number(item.price),
+    })),
     items: (order.order_items || []).map((item) => `${item.product_name || 'Item'} × ${item.quantity}`).join(', '),
     lineCount: (order.order_items || []).length,
   }))
 
-  let users = []
-  if (profile.role === 'company_admin') {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('id,email,username,role,account_status,created_at')
-      .eq('organization_id', profile.organization_id)
-      .order('created_at', { ascending: false })
-    if (error) throw error
-    users = data.map((entry) => ({
+  const users = profile.role === 'company_admin' ? (usersResult.data || []).map((entry) => ({
       id: entry.id,
       username: entry.username || entry.email,
       role: entry.role === 'company_admin' ? 'admin' : entry.role === 'worker' ? 'cashier' : entry.role,
       status: entry.account_status,
       createdAt: entry.created_at,
-    }))
-  }
+    })) : []
 
   return {
     products,
@@ -192,6 +202,94 @@ export async function loadCloudData(profile) {
     reports: null,
     users,
   }
+}
+
+function dateKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+function addDays(date, count) {
+  const result = new Date(date)
+  result.setDate(result.getDate() + count)
+  return result
+}
+
+export async function getCloudReports(profile, selectedDate, period) {
+  if (!profile.organization_id && profile.role !== 'super_admin') {
+    return { sales: [], today: [], inventory: { products: 0, stock: 0 }, summary: { orders: 0, itemCount: 0, byCurrency: [], items: [] }, chart: { period, points: [] } }
+  }
+  let ordersQuery = supabase.from('orders').select('id,total,currency,status,archived,created_at,order_items(product_id,product_name,quantity,price)').eq('status', 'completed')
+  let productsQuery = supabase.from('products').select('id,stock,stock_tracked').eq('is_active', true)
+  if (profile.organization_id) {
+    ordersQuery = ordersQuery.eq('organization_id', profile.organization_id)
+    productsQuery = productsQuery.eq('organization_id', profile.organization_id)
+  }
+  const [ordersResult, productsResult] = await Promise.all([
+    fetchAll(ordersQuery),
+    fetchAll(productsQuery),
+  ])
+  if (ordersResult.error) throw ordersResult.error
+  if (productsResult.error) throw productsResult.error
+
+  const keyForOrder = (order) => dateKey(new Date(order.created_at))
+  const orders = ordersResult.data || []
+  const activeOrders = orders.filter((order) => !order.archived)
+  const groupSales = (rows) => ['USD', 'LB'].map((currency) => {
+    const matches = rows.filter((order) => order.currency === currency)
+    return { currency, orders: matches.length, total: matches.reduce((sum, order) => sum + Number(order.total), 0) }
+  })
+  const todayKey = dateKey(new Date())
+  const dayOrders = activeOrders.filter((order) => keyForOrder(order) === selectedDate)
+  const today = groupSales(activeOrders.filter((order) => keyForOrder(order) === todayKey))
+  const sales = groupSales(activeOrders)
+
+  const itemGroups = new Map()
+  for (const order of dayOrders) {
+    for (const line of order.order_items || []) {
+      const id = line.product_id || 0
+      const name = line.product_name || 'Deleted product'
+      const key = `${id}:${name}`
+      const item = itemGroups.get(key) || { id, name, quantity: 0, sales: { USD: 0, LB: 0 } }
+      item.quantity += Number(line.quantity)
+      item.sales[order.currency] += Number(line.price) * Number(line.quantity)
+      itemGroups.set(key, item)
+    }
+  }
+  const byCurrency = groupSales(dayOrders)
+  const summary = {
+    orders: dayOrders.length,
+    itemCount: [...itemGroups.values()].reduce((sum, item) => sum + item.quantity, 0),
+    byCurrency,
+    items: [...itemGroups.values()].sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name)),
+  }
+
+  const selected = new Date(`${selectedDate}T00:00:00`)
+  let slots
+  if (period === 'day') {
+    slots = Array.from({ length: 7 }, (_, index) => addDays(selected, index - 6))
+  } else if (period === 'week') {
+    const weekStart = addDays(selected, -selected.getDay())
+    slots = Array.from({ length: 8 }, (_, index) => addDays(weekStart, (index - 7) * 7))
+  } else {
+    slots = Array.from({ length: 12 }, (_, index) => new Date(selected.getFullYear(), selected.getMonth() + index - 11, 1))
+  }
+  const points = slots.map((date) => {
+    const key = period === 'month' ? dateKey(date).slice(0, 7) : dateKey(date)
+    const grouped = { USD: 0, LB: 0 }
+    for (const order of activeOrders) {
+      const orderKey = keyForOrder(order)
+      const matches = period === 'month' ? orderKey.startsWith(key) : period === 'week'
+        ? (() => { const d = new Date(`${orderKey}T00:00:00`); const s = addDays(date, 0); const e = addDays(s, 7); return d >= s && d < e })()
+        : orderKey === key
+      if (matches) grouped[order.currency] += Number(order.total)
+    }
+    return { key, label: date.toLocaleDateString('en', { month: 'short', day: 'numeric', ...(period === 'month' ? { year: '2-digit' } : {}) }), sales: grouped, orders: {} }
+  })
+  const inventory = (productsResult.data || []).reduce((result, product) => ({
+    products: result.products + 1,
+    stock: result.stock + (product.stock_tracked ? product.stock : 0),
+  }), { products: 0, stock: 0 })
+  return { sales, today, inventory, summary, chart: { period, points } }
 }
 
 export async function checkoutCloud(profile, items, currency, paymentMethod) {
@@ -220,6 +318,21 @@ export async function saveCloudProduct(profile, product) {
       .maybeSingle()
     categoryId = category?.id || null
   }
+  let imagePath = product.imageUrl || null
+  if (typeof imagePath === 'string' && imagePath.startsWith('data:')) {
+    const match = imagePath.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/)
+    if (!match) throw new Error('Choose a supported product image.')
+    const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }[match[1]]
+    const bytes = Uint8Array.from(atob(match[2]), (character) => character.charCodeAt(0))
+    if (bytes.byteLength > 10 * 1024 * 1024) throw new Error('Product images must be 10 MB or smaller.')
+    const objectPath = `${profile.organization_id}/${crypto.randomUUID()}.${extension}`
+    const { error: uploadError } = await supabase.storage.from('product-images').upload(objectPath, bytes, {
+      contentType: match[1],
+      upsert: false,
+    })
+    if (uploadError) throw uploadError
+    imagePath = supabase.storage.from('product-images').getPublicUrl(objectPath).data.publicUrl
+  }
   const payload = {
     organization_id: profile.organization_id,
     name: product.name,
@@ -228,7 +341,7 @@ export async function saveCloudProduct(profile, product) {
     stock: product.stock,
     stock_tracked: product.stockTracked,
     category_id: categoryId,
-    image_path: product.imageUrl || null,
+    image_path: imagePath,
     image_fit: product.imageFit || 'cover',
   }
   const query = product.id
@@ -254,7 +367,8 @@ export async function saveCloudCategory(profile, name, id) {
 }
 
 export async function deleteCloudCategory(profile, id) {
-  await supabase.from('products').update({ category_id: null }).eq('category_id', id).eq('organization_id', profile.organization_id)
+  const { error: updateError } = await supabase.from('products').update({ category_id: null }).eq('category_id', id).eq('organization_id', profile.organization_id)
+  if (updateError) throw updateError
   const { error } = await supabase.from('categories').delete().eq('id', id).eq('organization_id', profile.organization_id)
   if (error) throw error
 }
@@ -275,5 +389,28 @@ export async function setCloudPreference(profile, key, value) {
     preference_key: key,
     preference_value: value,
   }, { onConflict: 'organization_id,user_id,preference_key' })
+  if (error) throw error
+}
+
+export async function setCloudPrinterSettings(profile, printer) {
+  const values = {
+    receiptPaperWidth: printer.paperWidth,
+    receiptCompanyName: printer.companyName,
+    receiptFooterLine1: printer.footerLine1,
+    receiptFooterLine2: printer.footerLine2,
+    receiptShowDate: printer.showDate,
+    receiptShowOrderId: printer.showOrderId,
+    receiptShowPaymentMethod: printer.showPaymentMethod,
+    receiptShowCashier: printer.showCashier,
+    receiptShowItems: printer.showItems,
+    receiptShowTotalLb: printer.showTotalLb,
+    receiptShowTotalUsd: printer.showTotalUsd,
+  }
+  const rows = Object.entries(values).map(([setting_key, value]) => ({
+    organization_id: profile.organization_id,
+    setting_key,
+    setting_value: String(value),
+  }))
+  const { error } = await supabase.from('settings').upsert(rows, { onConflict: 'organization_id,setting_key' })
   if (error) throw error
 }

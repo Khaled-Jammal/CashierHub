@@ -17,49 +17,40 @@ npm run dist
 
 ## First use
 
-- Sign in with the initial administrator account. CashierHub asks you to change its starter password the first time you sign in.
-- Cashiers can request accounts from the sign-in screen. An administrator approves or rejects requests under **Team**.
-- Manage menu items, sections, separate USD and LB prices, inventory, and product images under **Products**. Adding a product no longer asks for a stock quantity; new products are not stock tracked, while existing inventory tracking continues as before. Admins can add, rename, and delete sections; deleted sections stay deleted after restart, and their products become uncategorized. Product images use a consistent square frame, with fill-frame or fit-entire-photo options. Images are copied into CashierHub's app-data folder and must be 10 MB or smaller.
+- Sign in with an approved Supabase Auth account. New company accounts wait for the super admin's approval; workers can register and then be linked by a company invitation.
+- Accounts and sign-in are managed by Supabase Auth and the CashierHub `profiles` table.
+- Manage menu items, sections, separate USD and LB prices, inventory, and product images under **Products**. Adding a product no longer asks for a stock quantity; new products are not stock tracked, while existing inventory tracking continues as before. Admins can add, rename, and delete sections; deleted sections stay deleted after restart, and their products become uncategorized. Product images use a consistent square frame, with fill-frame or fit-entire-photo options. Cloud product images are uploaded to Supabase and must be 10 MB or smaller.
 - Choose USD or LB from the top bar. A product needs a price in the selected currency before it can be sold in that currency.
-- The **Settings** page lets each account adjust image, font, and toolbar sizes from 0% to 100%; 50% is the default size. These size choices are saved separately for each account.
+- The **Settings** page lets each account adjust image, font, and toolbar sizes from 0% to 100%; 50% is the default size. Company account choices are saved in Supabase separately for each user.
 - Administrators can use **Printer** to select a Windows printer, optionally enable automatic receipt printing, choose 58 mm or 80 mm paper, and customize the company name, receipt fields, and closing messages. Receipts show USD and LB totals using each item's configured prices; an unset price is identified rather than converted using an assumed exchange rate.
 - The light theme uses purple, white, and orange accents; the dark theme uses purple accents as well.
 - **Orders** lets staff archive completed orders instead of removing them. Archived orders are excluded from sales reports; administrators can permanently delete archived orders. Permanent deletion does not change stock already sold.
 - **Reports** includes daily, weekly, and monthly sales charts, a selectable calendar day, order and item counts, and a per-product sales summary for both USD and LB.
 - Checkout charges only the total of the items; no tax or separate subtotal is added.
-- Orders, inventory, pending drafts, accounts, and app preferences are stored locally in SQLite. They remain available after closing and reopening the app.
+- Cloud accounts, products, inventory, orders, drafts, company settings, and account preferences are stored in Supabase and load after signing in on another computer.
+- Printer selection and automatic printing are device-specific. Receipt layout settings are stored in Supabase; each computer uses its own installed printer.
 
-The SQLite database and product images are stored in Electron's per-user application data folder, not in the project directory.
+Product images for cloud accounts are stored in the Supabase `product-images` bucket.
 
 ## Supabase cloud database
 
 The initial PostgreSQL/Supabase schema is in [supabase/CashierHub_Supabase.sql](supabase/CashierHub_Supabase.sql).
-The follow-up patch [supabase/003_cashierhub_account_deletion_and_checkout.sql](supabase/003_cashierhub_account_deletion_and_checkout.sql) adds authorized account deletion and currency-aware checkout.
+The follow-up patches [supabase/003_cashierhub_account_deletion_and_checkout.sql](supabase/003_cashierhub_account_deletion_and_checkout.sql) and [supabase/004_cashierhub_online_data.sql](supabase/004_cashierhub_online_data.sql) add account management, currency-aware checkout, online reports, order actions, and product image storage.
 
 Important:
-- Supabase uses PostgreSQL; the desktop application's SQLite remains local/offline until an explicit sync layer is added.
-- Google sign-in is configured in Supabase Auth, not directly in this SQL migration. The Google OAuth client ID and secret will be added after you provide/create them.
-- Email/password sign-in and admin-provisioned accounts are also handled by Supabase Auth.
-- The Electron app will need the Supabase URL and public anon/publishable key, plus a deliberate online/offline sync and conflict policy. The service-role key must never be placed in Electron or the renderer.
+- Supabase uses PostgreSQL and Supabase Auth. CashierHub checks email/password accounts online.
+- Email confirmation and password policies are configured in Supabase Auth settings.
+- CashierHub uses the public publishable key in the renderer. Never put a service-role key in Electron or the renderer.
 
 ## Local Supabase setup
 
 The project contains:
 - `supabase/CashierHub_Supabase.sql`, the initial copy-paste schema for the Supabase SQL Editor.
 - `supabase/003_cashierhub_account_deletion_and_checkout.sql`, a follow-up SQL patch to run after the initial schema.
+- `supabase/004_cashierhub_online_data.sql`, the online data permissions and storage patch to run after 003.
 - `supabase/config.toml` for the Supabase CLI.
 - `.env.example` and a local ignored `.env.local` for the public project URL/publishable key.
 - `src/supabaseClient.js`, initialized by `src/main.jsx`.
 
-Run the migrations in Supabase Dashboard → SQL Editor (paste both migration files in numeric order), or with the Supabase CLI:
-
-For the quickest setup, open `supabase/CashierHub_Supabase.sql`, copy its full contents, paste it into Supabase Dashboard → SQL Editor, and run it once. If either migration has already been partially applied, review and resolve the SQL Editor error instead of blindly rerunning schema code.
-
-```sh
-npx supabase login
-npx supabase link --project-ref pudegjujbiifaatvpdju
-npx supabase db push
-npm run build
-```
-
-Configure Google in Supabase Dashboard → Authentication → Providers, and add the Electron redirect URL(s) in Authentication → URL Configuration. Google OAuth credentials and redirect configuration are not stored in the SQL migration.
+Run these files in Supabase Dashboard → SQL Editor in order: `CashierHub_Supabase.sql`, `003_cashierhub_account_deletion_and_checkout.sql`, then `004_cashierhub_online_data.sql`. If the initial schema is already installed, run 003 and 004; both patches use `create or replace` for their functions.
+For each computer, install the current CashierHub build and configure the same Supabase URL and publishable key. Each user signs in with their Supabase Auth email and password.

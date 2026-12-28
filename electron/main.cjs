@@ -277,13 +277,12 @@ function registerHandlers() {
     requireAdmin(event);
     return store.setPrinterSettings(settings);
   });
+  ipcMain.handle("settings:printer:setLocal", (_event, settings) => store.setPrinterSettings(settings));
+  ipcMain.handle("settings:printer:getLocal", () => store.getSettings().printer);
   ipcMain.handle("printer:list", (event) => {
-    requireAdmin(event);
     return getPrinters(event.sender);
   });
-  ipcMain.handle("printer:test", async (event) => {
-    requireAdmin(event);
-    const printerSettings = store.getSettings().printer;
+  ipcMain.handle("printer:test", async (event, printerSettings) => {
     const now = new Date().toISOString();
     await printReceipt(event.sender, {
       id: "TEST",
@@ -294,6 +293,11 @@ function registerHandlers() {
       items: [{ name: "Sample item", quantity: 1, price: 1.5 }],
       totals: { USD: 1.5, LB: 150000 },
     }, printerSettings, true);
+    return { ok: true };
+  });
+  ipcMain.handle("printer:printReceipt", async (event, payload) => {
+    if (!payload?.receipt || !payload?.settings) throw new Error("Receipt details are required.");
+    await printReceipt(event.sender, payload.receipt, payload.settings);
     return { ok: true };
   });
   ipcMain.handle("preferences:set", (event, preference) => {
@@ -316,8 +320,8 @@ function registerHandlers() {
     store.deleteProduct(id);
     return { products: store.getProducts(), reports: store.getReports() };
   });
-  ipcMain.handle("products:selectImage", async (event) => {
-    requireAdmin(event);
+  ipcMain.handle("products:selectImage", async (event, options) => {
+    if (!options?.cloud) requireAdmin(event);
     const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
       title: "Choose a product image",
       properties: ["openFile"],
@@ -331,6 +335,10 @@ function registerHandlers() {
     }
     if (fs.statSync(sourcePath).size > 10 * 1024 * 1024) {
       throw new Error("Product images must be 10 MB or smaller.");
+    }
+    if (options?.cloud) {
+      const mimeType = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" }[extension];
+      return `data:${mimeType};base64,${fs.readFileSync(sourcePath).toString("base64")}`;
     }
     const imageFolder = path.join(app.getPath("userData"), "products");
     fs.mkdirSync(imageFolder, { recursive: true });
