@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { searchProducts } from './productSearch.js'
 import { supabase, toSupabaseAuthIdentifier } from './supabaseClient.js'
-import { getProfile, loadCloudData, getCloudReports, checkoutCloud, deleteCloudAccount, saveCloudProduct, deleteCloudProduct, saveCloudCategory, deleteCloudCategory, setCloudSetting, setCloudPreference, setCloudPrinterSettings } from './cloudAdapter.js'
+import { getProfile, getCloudSubscription, loadCloudData, getCloudReports, checkoutCloud, deleteCloudAccount, saveCloudProduct, deleteCloudProduct, saveCloudCategory, deleteCloudCategory, setCloudSetting, setCloudPreference, setCloudPrinterSettings } from './cloudAdapter.js'
 import './App.css'
 
 const api = window.electronAPI
@@ -56,6 +56,20 @@ function formatMoney(value, currency) {
   const digits = currency === 'USD' ? 2 : 0
   const formatted = new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(Number(value))
   return currency === 'USD' ? `$${formatted}` : `LB ${formatted}`
+}
+
+function formatAccountDate(value, timeZone) {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString(undefined, timeZone ? { timeZone } : undefined)
+}
+
+function subscriptionIsCurrent(subscription) {
+  if (!subscription || subscription.status !== 'active' || !subscription.expires_at) return false
+  const now = Date.now()
+  const startsAt = subscription.starts_at ? new Date(subscription.starts_at).getTime() : Number.NEGATIVE_INFINITY
+  const expiresAt = new Date(subscription.expires_at).getTime()
+  return startsAt <= now && expiresAt >= now
 }
 
 function getSectionTitle(section) {
@@ -175,6 +189,7 @@ function App() {
   const [dataReady, setDataReady] = useState(false)
   const [selectedOrganizationId, setSelectedOrganizationId] = useState('')
   const [forcedPasswordChange, setForcedPasswordChange] = useState(false)
+  const [passwordRecovery, setPasswordRecovery] = useState(false)
   const [renewalRequired, setRenewalRequired] = useState(false)
   const [showProductForm, setShowProductForm] = useState(false)
   const [editingProduct, setEditingProduct] = useState(null)
@@ -184,6 +199,13 @@ function App() {
   const [accountPreferences, setAccountPreferences] = useState(DEFAULT_ACCOUNT_PREFERENCES)
   const [todayLabel] = useState(() => new Intl.DateTimeFormat('en', { weekday: 'long', month: 'short', day: 'numeric' }).format(new Date()))
   const audioContext = useRef(null)
+
+  useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true)
+    })
+    return () => subscription.unsubscribe()
+  }, [])
 
   const isAdmin = user?.role === 'admin'
   const isSuperAdmin = user?.cloudSession && user?.cloudRole === 'super_admin'
@@ -264,6 +286,11 @@ function App() {
           return
         }
         if (profile.account_status !== 'approved') return
+        if (profile.role !== 'super_admin' && !subscriptionIsCurrent(await getCloudSubscription(profile))) {
+          await supabase.auth.signOut()
+          if (!cancelled) setRenewalRequired(true)
+          return
+        }
         await refreshData(profile)
         setUser({
           id: profile.id,
@@ -362,6 +389,11 @@ function App() {
       if (profile.account_status !== 'approved') {
         await supabase.auth.signOut()
         setAuthError('This account is not active.')
+        return
+      }
+      if (profile.role !== 'super_admin' && !subscriptionIsCurrent(await getCloudSubscription(profile))) {
+        await supabase.auth.signOut()
+        setRenewalRequired(true)
         return
       }
       const appRole = profile.role === 'worker' ? 'cashier' : 'admin'
@@ -771,6 +803,32 @@ function App() {
     }
   }
 
+  const sendPasswordReset = async (account) => {
+    if (!account.email || account.email === '—') {
+      setError('This account does not have a saved email address.')
+      return
+    }
+    try {
+      const resetRedirect = import.meta.env.VITE_PASSWORD_RESET_REDIRECT_URL
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(
+        account.email,
+        resetRedirect ? { redirectTo: resetRedirect } : undefined,
+      )
+      if (resetError) throw resetError
+      showToast(`Password reset email sent to ${account.email}.`)
+    } catch (resetError) {
+      setError(resetError.message || 'Could not send the password reset email.')
+    }
+  }
+
+  const saveRecoveredPassword = async (password) => {
+    const { error: passwordError } = await supabase.auth.updateUser({ password })
+    if (passwordError) throw passwordError
+    await supabase.auth.signOut()
+    setPasswordRecovery(false)
+    setAuthError('Password updated. Sign in with the new password.')
+  }
+
   const inviteWorker = async (email) => {
     const { error: inviteError } = await supabase.rpc('invite_worker', { worker_email: email })
     if (inviteError) throw inviteError
@@ -827,6 +885,11 @@ function App() {
           : 'Your account is still waiting for super-admin approval.')
         return
       }
+      if (profile.role !== 'super_admin' && !subscriptionIsCurrent(await getCloudSubscription(profile))) {
+        await supabase.auth.signOut()
+        setRenewalRequired(true)
+        return
+      }
       await refreshData(profile)
       setUser({
         id: profile.id,
@@ -846,6 +909,8 @@ function App() {
       setAuthError(checkError.message || 'Could not check account status.')
     }
   }
+
+  if (passwordRecovery) return <PasswordRecoveryScreen onSave={saveRecoveredPassword} />
 
   if (!api?.isDesktop) {
     return <main className="desktop-required"><div className="brand-mark">C<span>H</span></div><h1>Open CashierHub desktop app</h1><p>Sign-in and saved cashier data are available in the Electron app.</p></main>
@@ -983,8 +1048,8 @@ function App() {
         {section === 'products' && isAdmin && (canManageProducts
           ? <ProductsView products={products} categories={categoryRecords} organizations={isSuperAdmin ? organizations : []} selectedOrganizationId={selectedOrganizationId} onSelectOrganization={(id) => { setSelectedOrganizationId(id); setCategory('All') }} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />
           : <section className="page-section"><div className="section-heading"><div><p className="eyebrow">MENU MANAGEMENT</p><h2>Products & inventory</h2></div></div><div className="content-card"><h3>Choose a company account to manage products</h3><p className="muted-copy">Products belong to a company. Sign in with that company’s administrator account to add, edit, and remove products.</p></div></section>)}
-        {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onDelete={deleteUser} onInvite={inviteWorker} canInvite={user.cloudRole === 'company_admin'} superAdmin={user.cloudRole === 'super_admin'} protectedUserId={user.id} />}
-        {section === 'subscription' && user.cloudRole === 'company_admin' && <SubscriptionView />}
+        {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onDelete={deleteUser} onInvite={inviteWorker} onResetPassword={sendPasswordReset} canInvite={user.cloudRole === 'company_admin'} superAdmin={user.cloudRole === 'super_admin'} protectedUserId={user.id} />}
+        {section === 'subscription' && user.cloudRole === 'company_admin' && <SubscriptionView subscription={data?.subscription} />}
         {section === 'settings' && <SettingsView settings={settings} user={user} preferences={accountPreferences} onPreference={changeAccountPreference} onSetting={setPersistedSetting} onPasswordChange={() => setShowPasswordForm(true)} onLogout={logout} onInteract={playInterfaceSound} />}
         {section === 'printer' && isAdmin && <PrinterView settings={settings.printer || DEFAULT_PRINTER_SETTINGS} printers={printers} printersBusy={printersBusy} printersError={printersError} onRefresh={refreshPrinters} onSave={savePrinterSettings} />}
       </main>
@@ -1175,7 +1240,10 @@ function ProductsView({ products, categories, organizations = [], selectedOrgani
   )
 }
 
-function SubscriptionView() {
+function SubscriptionView({ subscription }) {
+  const expiresAt = subscription?.expires_at
+  const isExpired = expiresAt ? new Date(expiresAt).getTime() < Date.now() : false
+  const status = isExpired ? 'Expired' : subscription?.status || 'Waiting for approval'
   return (
     <section className="page-section">
       <div className="section-heading">
@@ -1183,6 +1251,10 @@ function SubscriptionView() {
         <span className="muted-count">$39 / year</span>
       </div>
       <div className="content-card">
+        <h3>Subscription status: {status}</h3>
+        {subscription?.starts_at && <p><strong>Started:</strong> {formatAccountDate(subscription.starts_at, 'UTC')}</p>}
+        {expiresAt && <p><strong>Access until:</strong> {formatAccountDate(expiresAt, 'UTC')}</p>}
+        {!expiresAt && <p>Your paid subscription period will appear here after the super admin accepts your account.</p>}
         <h3>Fast. Simple. Ready for the counter.</h3>
         <ul>
           <li>Fast cashier workflow</li>
@@ -1198,7 +1270,7 @@ function SubscriptionView() {
   )
 }
 
-function TeamView({ users, onReview, onDelete, onInvite, canInvite, superAdmin, protectedUserId }) {
+function TeamView({ users, onReview, onDelete, onInvite, onResetPassword, canInvite, superAdmin, protectedUserId }) {
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteError, setInviteError] = useState('')
   const [approvalDates, setApprovalDates] = useState({})
@@ -1258,18 +1330,19 @@ function TeamView({ users, onReview, onDelete, onInvite, canInvite, superAdmin, 
           )
         })}</div>}
       </div>}
-      {superAdmin && <div className="content-card staff-card"><h3>Approved users <span className="soft-count">{active.length}</span></h3>{active.length ? active.map((account) => <div className="staff-row" key={account.id}><div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div><div className="request-person"><strong>{account.username}</strong><span>{account.role === 'admin' ? account.companyName || 'Company administrator' : 'Cashier/worker'}</span></div><span className="status-pill approved-pill">{account.subscriptionEnd ? `${account.subscriptionStart || 'Start'} — ${account.subscriptionEnd}` : 'Active'}</span>{account.id !== protectedUserId && account.role !== 'super_admin' && <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username, account.role)}>Delete</button>}</div>) : <p className="muted-copy">No users approved yet.</p>}</div>}
+      {superAdmin && <div className="content-card staff-card"><h3>Approved users <span className="soft-count">{active.length}</span></h3>{active.length ? active.map((account) => <div className="staff-row" key={account.id}><div className="request-avatar">{(account.name && account.name !== '—' ? account.name : account.username).slice(0, 1).toUpperCase()}</div><div className="request-person"><strong>{account.name || '—'}</strong><span>{account.role === 'admin' ? account.companyName || 'Company administrator' : 'Cashier/worker'}{account.subscriptionEndsAt ? ` · Access until ${formatAccountDate(account.subscriptionEndsAt, 'UTC')}` : ''}</span></div><span className="status-pill approved-pill">{account.subscriptionStatus || 'Active'}</span>{account.id !== protectedUserId && account.role !== 'super_admin' && <button className="table-action danger-action" onClick={() => onDelete(account.id, account.name || account.username, account.role)}>Delete</button>}</div>) : <p className="muted-copy">No users approved yet.</p>}</div>}
       <div className="content-card staff-card">
         <h3>{superAdmin ? 'All users' : 'Invited users'} <span className="soft-count">{(superAdmin ? users.filter((account) => account.id !== protectedUserId) : users.filter((account) => account.role === 'cashier')).length}</span></h3>
         {(superAdmin ? users.filter((account) => account.id !== protectedUserId) : users.filter((account) => account.role === 'cashier')).map((account) => (
           <div className="staff-row" key={`all-${account.id}`}>
-            <div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div>
+            <div className="request-avatar">{(account.name && account.name !== '—' ? account.name : account.username).slice(0, 1).toUpperCase()}</div>
             <div className="request-person">
-              <strong>{account.username}</strong>
-              <span>{account.role === 'admin' ? `Company administrator${account.companyName ? ` · ${account.companyName}` : ''}` : 'Cashier/worker'}</span>
+              <strong>{superAdmin ? account.name || '—' : account.name || account.username}</strong>
+              {superAdmin ? <><span>Name: {account.name || '—'} · Username: {account.username || '—'}</span><span>Email: {account.email || '—'} · Role: {account.role === 'admin' ? 'Company admin' : account.role === 'cashier' ? 'Worker' : 'Super admin'}</span><span>Created: {formatAccountDate(account.createdAt)}{account.companyName ? ` · Company: ${account.companyName}` : ''}</span>{account.subscriptionEndsAt && <span>Subscription: {account.subscriptionStatus} · Until {formatAccountDate(account.subscriptionEndsAt, 'UTC')}</span>}</> : <span>{account.role === 'admin' ? `Company administrator${account.companyName ? ` · ${account.companyName}` : ''}` : 'Worker'}</span>}
             </div>
             <span className="status-pill">{account.status}</span>
-            <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username, account.role)}>Delete</button>
+            {superAdmin && account.email && account.email !== '—' && <button className="table-action" onClick={() => onResetPassword(account)}>Send password reset</button>}
+            <button className="table-action danger-action" onClick={() => onDelete(account.id, account.name || account.username, account.role)}>Delete</button>
           </div>
         ))}
       </div>
@@ -1565,6 +1638,42 @@ function PasswordForm({ forced, error, onClose, onSubmit }) {
         <div className="modal-actions">{!forced && <button className="secondary-button" type="button" onClick={onClose}>Cancel</button>}<button className="primary-button" type="submit">Update password</button></div>
       </form>
     </div>
+  )
+}
+
+function PasswordRecoveryScreen({ onSave }) {
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const submit = async (event) => {
+    event.preventDefault()
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      await onSave(password)
+    } catch (saveError) {
+      setError(saveError.message || 'Could not update the password.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <main className="desktop-required pending-access">
+      <div className="brand-mark">C<span>H</span></div>
+      <p className="eyebrow">ACCOUNT RECOVERY</p>
+      <h1>Set a new password</h1>
+      <form className="password-recovery-form" onSubmit={submit}>
+        <label className="field-label">New password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" minLength={8} required /></label>
+        <label className="field-label">Confirm new password<input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" minLength={8} required /></label>
+        {error && <div className="inline-alert error">{error}</div>}
+        <button className="primary-button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Update password'}</button>
+      </form>
+    </main>
   )
 }
 

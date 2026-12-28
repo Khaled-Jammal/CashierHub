@@ -285,7 +285,10 @@ $$;
 create or replace function public.review_account(target_user_id uuid,decision text,starts_at timestamptz default null,ends_at timestamptz default null)
 returns void language plpgsql security definer set search_path=public,auth
 as $$
-declare target_profile public.profiles;
+declare
+  target_profile public.profiles;
+  subscription_start timestamptz;
+  subscription_end timestamptz;
 begin
   if not public.is_super_admin() then raise exception 'Only the application administrator can review accounts.'; end if;
   if decision not in ('approved','rejected') then raise exception 'Decision must be approved or rejected.'; end if;
@@ -296,6 +299,8 @@ begin
       if starts_at is null or ends_at is null or ends_at <= starts_at then
         raise exception 'Choose valid subscription start and end dates.';
       end if;
+      subscription_start:=(date_trunc('day',starts_at at time zone 'UTC')) at time zone 'UTC';
+      subscription_end:=(((ends_at at time zone 'UTC')::date+1)::timestamp-interval '1 second') at time zone 'UTC';
     elsif target_profile.organization_id is null then
       raise exception 'A company must invite this worker before approval.';
     end if;
@@ -303,7 +308,7 @@ begin
     update public.profiles set account_status='approved',updated_at=now() where id=target_user_id;
     if target_profile.role='company_admin' then
       insert into public.subscriptions(organization_id,plan_id,status,starts_at,expires_at)
-      values(target_profile.organization_id,'company_yearly','active',starts_at,ends_at)
+      values(target_profile.organization_id,'company_yearly','active',subscription_start,subscription_end)
       on conflict(organization_id) do update set status='active',starts_at=excluded.starts_at,expires_at=excluded.expires_at,updated_at=now();
     end if;
   else
@@ -364,6 +369,13 @@ begin
   end if;
   if target_org is null or not exists(select 1 from public.organizations where id=target_org) then
     raise exception 'Choose a valid company before processing an order.';
+  end if;
+  if caller.role<>'super_admin' and not exists(
+    select 1 from public.subscriptions
+    where organization_id=target_org and status='active'
+      and starts_at<=now() and expires_at>=now()
+  ) then
+    raise exception 'The company subscription has expired or is not active.';
   end if;
   insert into public.orders(organization_id,user_id,total,currency,payment_method,status)
   values(target_org,caller.id,0,p_currency,p_payment_method,'completed')
@@ -477,7 +489,7 @@ drop policy if exists "org subscriptions" on public.subscriptions;
 create policy "org subscriptions" on public.subscriptions for select using(public.is_super_admin() or organization_id=public.current_org_id());
 
 grant usage on schema public to authenticated;
-grant select on public.organizations,public.profiles,public.subscription_plans to authenticated;
+grant select on public.organizations,public.profiles,public.subscription_plans,public.subscriptions to authenticated;
 grant select,insert,update,delete on public.categories,public.products,public.orders,public.order_items,public.settings,public.draft_carts,public.user_preferences,public.invitations to authenticated;
 grant execute on function public.invite_worker(text),public.approve_company(uuid,timestamptz,timestamptz),public.checkout_order(jsonb,text,text,uuid) to authenticated;
 grant execute on function public.review_account(uuid,text,timestamptz,timestamptz),public.delete_account(uuid) to authenticated;

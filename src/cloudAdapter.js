@@ -76,16 +76,30 @@ export async function getProfile(userId) {
   return data
 }
 
+export async function getCloudSubscription(profile) {
+  if (roleOf(profile) === 'super_admin' || !organizationIdOf(profile)) return null
+  const { data, error } = await supabase
+    .from('subscriptions')
+    .select('status,starts_at,expires_at')
+    .eq('organization_id', organizationIdOf(profile))
+    .maybeSingle()
+  if (error) throw error
+  return data
+}
+
 export async function loadCloudData(profile) {
   if (profile.role === 'super_admin') {
-    const [usersResult, organizationsResult, categoriesResult, productsResult] = await Promise.all([
+    const [usersResult, organizationsResult, categoriesResult, productsResult, subscriptionsResult] = await Promise.all([
       fetchAll(supabase.from('profiles').select('id,email,username,display_name,role,account_status,organization_id,created_at').order('created_at', { ascending: false })),
       fetchAll(supabase.from('organizations').select('id,name').order('name')),
       fetchAll(supabase.from('categories').select('id,organization_id,name')),
       fetchAll(supabase.from('products').select('id,organization_id,name,price,price_lbp,stock,category_id,image_path,image_fit,is_active,stock_tracked').eq('is_active', true).order('name')),
+      fetchAll(supabase.from('subscriptions').select('organization_id,status,starts_at,expires_at')),
     ])
-    for (const result of [usersResult, organizationsResult, categoriesResult, productsResult]) if (result.error) throw result.error
+    for (const result of [usersResult, organizationsResult, categoriesResult, productsResult, subscriptionsResult]) if (result.error) throw result.error
     const categoryById = new Map((categoriesResult.data || []).map((entry) => [entry.id, entry]))
+    const organizationById = new Map((organizationsResult.data || []).map((entry) => [entry.id, entry.name]))
+    const subscriptionByOrganizationId = new Map((subscriptionsResult.data || []).map((entry) => [entry.organization_id, entry]))
     const productRows = productsResult.data || []
     const categoryRows = categoriesResult.data || []
     return {
@@ -113,18 +127,24 @@ export async function loadCloudData(profile) {
       reports: null,
       users: (usersResult.data || []).map((entry) => ({
         id: entry.id,
-        username: entry.display_name || entry.username || entry.email,
+        name: entry.display_name || '—',
+        username: entry.username || '—',
+        email: entry.email || '—',
         role: entry.role === 'company_admin' ? 'admin' : entry.role === 'worker' ? 'cashier' : entry.role,
         status: entry.account_status,
         createdAt: entry.created_at,
         organizationId: entry.organization_id,
+        companyName: organizationById.get(entry.organization_id) || '',
+        subscriptionStatus: subscriptionByOrganizationId.get(entry.organization_id)?.status || null,
+        subscriptionStartsAt: subscriptionByOrganizationId.get(entry.organization_id)?.starts_at || null,
+        subscriptionEndsAt: subscriptionByOrganizationId.get(entry.organization_id)?.expires_at || null,
       })),
     }
   }
 
   if (!profile.organization_id) throw new Error('This account is not attached to an organization.')
 
-  const [categoriesResult, productsResult, settingsResult, preferencesResult, draftResult, ordersResult, usersResult] = await Promise.all([
+  const [categoriesResult, productsResult, settingsResult, preferencesResult, draftResult, ordersResult, usersResult, subscriptionResult] = await Promise.all([
     fetchAll(supabase.from('categories').select('id,name').eq('organization_id', profile.organization_id).order('name')),
     fetchAll(supabase.from('products').select('id,name,price,price_lbp,stock,category_id,image_path,image_fit,is_active,stock_tracked').eq('organization_id', profile.organization_id).eq('is_active', true).order('name')),
     supabase.from('settings').select('setting_key,setting_value').eq('organization_id', profile.organization_id),
@@ -132,9 +152,10 @@ export async function loadCloudData(profile) {
     supabase.from('draft_carts').select('items_json,currency,payment_method').eq('organization_id', profile.organization_id).eq('user_id', profile.id).maybeSingle(),
     fetchAll(supabase.from('orders').select('id,total,status,currency,payment_method,archived,created_at,user_id,order_items(id,product_id,product_name,quantity,price)').eq('organization_id', profile.organization_id).order('created_at', { ascending: false })),
     fetchAll(supabase.from('profiles').select('id,username,display_name,email,role,account_status,created_at').eq('organization_id', profile.organization_id).order('created_at', { ascending: false })),
+    supabase.from('subscriptions').select('status,starts_at,expires_at').eq('organization_id', profile.organization_id).maybeSingle(),
   ])
 
-  for (const result of [categoriesResult, productsResult, settingsResult, preferencesResult, draftResult, ordersResult, usersResult]) {
+  for (const result of [categoriesResult, productsResult, settingsResult, preferencesResult, draftResult, ordersResult, usersResult, subscriptionResult]) {
     if (result.error) throw result.error
   }
 
@@ -207,7 +228,9 @@ export async function loadCloudData(profile) {
 
   const users = profile.role === 'company_admin' ? (usersResult.data || []).map((entry) => ({
       id: entry.id,
-      username: entry.display_name || entry.username || entry.email,
+      name: entry.display_name || '—',
+      username: entry.username || '—',
+      email: entry.email || '—',
       role: entry.role === 'company_admin' ? 'admin' : entry.role === 'worker' ? 'cashier' : entry.role,
       status: entry.account_status,
       createdAt: entry.created_at,
@@ -222,6 +245,7 @@ export async function loadCloudData(profile) {
       productCount: products.filter((product) => product.category === category.name).length,
     })),
     settings,
+    subscription: subscriptionResult.data || null,
     preferences,
     draft,
     orders: allOrders.filter((order) => !order.archived),
