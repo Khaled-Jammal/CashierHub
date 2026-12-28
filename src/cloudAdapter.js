@@ -69,7 +69,7 @@ async function fetchAll(query) {
 export async function getProfile(userId) {
   const { data, error } = await supabase
     .from('profiles')
-    .select('id,email,username,role,account_status,must_change_password,organization_id')
+    .select('id,email,username,display_name,role,account_status,must_change_password,organization_id')
     .eq('id', userId)
     .single()
   if (error) throw error
@@ -79,7 +79,7 @@ export async function getProfile(userId) {
 export async function loadCloudData(profile) {
   if (profile.role === 'super_admin') {
     const [usersResult, organizationsResult, categoriesResult, productsResult] = await Promise.all([
-      fetchAll(supabase.from('profiles').select('id,email,username,role,account_status,organization_id,created_at').order('created_at', { ascending: false })),
+      fetchAll(supabase.from('profiles').select('id,email,username,display_name,role,account_status,organization_id,created_at').order('created_at', { ascending: false })),
       fetchAll(supabase.from('organizations').select('id,name').order('name')),
       fetchAll(supabase.from('categories').select('id,organization_id,name')),
       fetchAll(supabase.from('products').select('id,organization_id,name,price,price_lbp,stock,category_id,image_path,image_fit,is_active,stock_tracked').eq('is_active', true).order('name')),
@@ -113,7 +113,7 @@ export async function loadCloudData(profile) {
       reports: null,
       users: (usersResult.data || []).map((entry) => ({
         id: entry.id,
-        username: entry.username || entry.email,
+        username: entry.display_name || entry.username || entry.email,
         role: entry.role === 'company_admin' ? 'admin' : entry.role === 'worker' ? 'cashier' : entry.role,
         status: entry.account_status,
         createdAt: entry.created_at,
@@ -131,7 +131,7 @@ export async function loadCloudData(profile) {
     supabase.from('user_preferences').select('preference_key,preference_value').eq('organization_id', profile.organization_id).eq('user_id', profile.id),
     supabase.from('draft_carts').select('items_json,currency,payment_method').eq('organization_id', profile.organization_id).eq('user_id', profile.id).maybeSingle(),
     fetchAll(supabase.from('orders').select('id,total,status,currency,payment_method,archived,created_at,user_id,order_items(id,product_id,product_name,quantity,price)').eq('organization_id', profile.organization_id).order('created_at', { ascending: false })),
-    fetchAll(supabase.from('profiles').select('id,username,email,role,account_status,created_at').eq('organization_id', profile.organization_id).order('created_at', { ascending: false })),
+    fetchAll(supabase.from('profiles').select('id,username,display_name,email,role,account_status,created_at').eq('organization_id', profile.organization_id).order('created_at', { ascending: false })),
   ])
 
   for (const result of [categoriesResult, productsResult, settingsResult, preferencesResult, draftResult, ordersResult, usersResult]) {
@@ -185,7 +185,7 @@ export async function loadCloudData(profile) {
     paymentMethod: draftRow?.payment_method || 'Card',
   }
 
-  const usernameById = new Map((usersResult.data || []).map((entry) => [entry.id, entry.username || entry.email]))
+  const usernameById = new Map((usersResult.data || []).map((entry) => [entry.id, entry.display_name || '—']))
   const allOrders = (ordersResult.data || []).map((order) => ({
     id: order.id,
     total: Number(order.total),
@@ -194,7 +194,7 @@ export async function loadCloudData(profile) {
     paymentMethod: order.payment_method,
     archived: order.archived,
     createdAt: order.created_at,
-    cashier: usernameById.get(order.user_id) || '',
+    cashier: usernameById.get(order.user_id) || '—',
     lines: (order.order_items || []).map((item) => ({
       id: item.product_id || 0,
       name: item.product_name || 'Deleted product',
@@ -207,7 +207,7 @@ export async function loadCloudData(profile) {
 
   const users = profile.role === 'company_admin' ? (usersResult.data || []).map((entry) => ({
       id: entry.id,
-      username: entry.username || entry.email,
+      username: entry.display_name || entry.username || entry.email,
       role: entry.role === 'company_admin' ? 'admin' : entry.role === 'worker' ? 'cashier' : entry.role,
       status: entry.account_status,
       createdAt: entry.created_at,

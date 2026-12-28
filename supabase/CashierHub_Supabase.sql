@@ -16,12 +16,15 @@ create table if not exists public.profiles (
   organization_id uuid references public.organizations(id) on delete cascade,
   email text,
   username text,
+  display_name text,
   role text not null default 'worker',
   account_status text not null default 'pending',
   must_change_password boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.profiles add column if not exists display_name text;
 
 do $$
 declare r record;
@@ -195,23 +198,24 @@ as $$
 declare
   account_type text := coalesce(new.raw_user_meta_data->>'account_type','worker');
   company_name text := nullif(trim(new.raw_user_meta_data->>'company_name'),'');
-  display_name text := coalesce(nullif(trim(new.raw_user_meta_data->>'username'),''),split_part(coalesce(new.email,'user'),'@',1));
+  account_username text := coalesce(nullif(trim(new.raw_user_meta_data->>'username'),''),split_part(coalesce(new.email,'user'),'@',1));
+  account_display_name text := nullif(trim(new.raw_user_meta_data->>'display_name'),'');
   org_id uuid;
   invite record;
 begin
   if lower(coalesce(new.email,'')) in ('khaledjammal@cashierhub','khaledjammal@cashierhub.com') then
-    insert into public.profiles(id,organization_id,email,username,role,account_status)
-    values(new.id,null,new.email,new.email,'super_admin','approved')
-    on conflict(id) do update set email=excluded.email,username=excluded.username,role='super_admin',account_status='approved',organization_id=null,updated_at=now();
+    insert into public.profiles(id,organization_id,email,username,display_name,role,account_status)
+    values(new.id,null,new.email,new.email,account_display_name,'super_admin','approved')
+    on conflict(id) do update set email=excluded.email,username=excluded.username,display_name=coalesce(excluded.display_name,public.profiles.display_name),role='super_admin',account_status='approved',organization_id=null,updated_at=now();
     return new;
   end if;
 
   if account_type='company_admin' then
     insert into public.organizations(name)
-    values(coalesce(company_name,display_name||' Company'))
+    values(coalesce(company_name,account_username||' Company'))
     returning id into org_id;
-    insert into public.profiles(id,organization_id,email,username,role,account_status)
-    values(new.id,org_id,new.email,display_name,'company_admin','pending');
+    insert into public.profiles(id,organization_id,email,username,display_name,role,account_status)
+    values(new.id,org_id,new.email,account_username,account_display_name,'company_admin','pending');
     insert into public.subscriptions(organization_id,plan_id,status)
     values(org_id,'company_yearly','contact_required');
     return new;
@@ -223,12 +227,12 @@ begin
   order by i.created_at desc limit 1;
 
   if invite.id is not null then
-    insert into public.profiles(id,organization_id,email,username,role,account_status)
-    values(new.id,invite.organization_id,new.email,display_name,'worker','pending');
+    insert into public.profiles(id,organization_id,email,username,display_name,role,account_status)
+    values(new.id,invite.organization_id,new.email,account_username,account_display_name,'worker','pending');
     update public.invitations set status='accepted',accepted_at=now() where id=invite.id;
   else
-    insert into public.profiles(id,organization_id,email,username,role,account_status)
-    values(new.id,null,new.email,display_name,'worker','pending');
+    insert into public.profiles(id,organization_id,email,username,display_name,role,account_status)
+    values(new.id,null,new.email,account_username,account_display_name,'worker','pending');
   end if;
   return new;
 end;
@@ -485,9 +489,9 @@ begin
   select id into admin_id from auth.users where lower(email) in ('khaledjammal@cashierhub','khaledjammal@cashierhub.com') limit 1;
   if admin_id is not null then
     update auth.users set email_confirmed_at=coalesce(email_confirmed_at,now()) where id=admin_id;
-    insert into public.profiles(id,organization_id,email,username,role,account_status)
-    select id,null,email,email,'super_admin','approved' from auth.users where id=admin_id
-    on conflict(id) do update set organization_id=null,email=excluded.email,username=excluded.username,role='super_admin',account_status='approved',updated_at=now();
+    insert into public.profiles(id,organization_id,email,username,display_name,role,account_status)
+    select id,null,email,email,nullif(trim(raw_user_meta_data->>'display_name'),''),'super_admin','approved' from auth.users where id=admin_id
+    on conflict(id) do update set organization_id=null,email=excluded.email,username=excluded.username,display_name=coalesce(excluded.display_name,public.profiles.display_name),role='super_admin',account_status='approved',updated_at=now();
   end if;
 end;
 $$;

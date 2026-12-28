@@ -730,7 +730,7 @@ function createStore(db) {
         total,
         currency,
         paymentMethod,
-        cashier: db.prepare("SELECT username FROM users WHERE id = ?").get(userId)?.username || "",
+        cashier: "—",
         createdAt: db.prepare("SELECT created_at FROM orders WHERE id = ?").get(orderId).created_at,
         items: selectedItems.map(({ id, name, quantity, price, priceUsd, priceLb }) => ({
           id,

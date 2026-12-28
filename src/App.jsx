@@ -134,7 +134,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
           <h2>{signup ? 'Join CashierHub' : 'Sign in to your counter'}</h2>
           <p className="auth-description">{signup ? 'Create a company or worker account using an email address.' : 'Enter your email address and password to continue.'}</p>
           {signup && <label className="field-label">Account type<select value={accountType} onChange={(event) => setAccountType(event.target.value)}><option value="company_admin">Company administrator</option><option value="worker">Worker (free)</option></select></label>}
-          {signup && <label className="field-label">Your name<input value={fullName} onChange={(event) => setFullName(event.target.value)} required maxLength={80} autoComplete="name" placeholder={accountType === 'worker' ? 'Worker full name' : 'Administrator full name'} /></label>}
+          {signup && <label className="field-label">Name<input value={fullName} onChange={(event) => setFullName(event.target.value)} required maxLength={80} autoComplete="name" placeholder="Enter your name" /></label>}
           {signup && accountType === 'company_admin' && <label className="field-label">Company name<input value={companyName} onChange={(event) => setCompanyName(event.target.value)} required maxLength={80} /></label>}
           <label className="field-label">Email
             <input type="text" autoComplete="email" list="cashierhub-saved-emails" value={email} onChange={(event) => setEmail(event.target.value)} required />
@@ -260,14 +260,15 @@ function App() {
         if (cancelled || !data.session) return
         const profile = await getProfile(data.session.user.id)
         if (profile.account_status === 'pending') {
-          setUser({ id: profile.id, username: profile.username || profile.email, email: profile.email, role: profile.role === 'worker' ? 'cashier' : 'admin', cloudRole: profile.role, cloudSession: true, organizationId: profile.organization_id, accountStatus: profile.account_status })
+          setUser({ id: profile.id, username: profile.display_name || profile.username || profile.email, displayName: profile.display_name || '', email: profile.email, role: profile.role === 'worker' ? 'cashier' : 'admin', cloudRole: profile.role, cloudSession: true, organizationId: profile.organization_id, accountStatus: profile.account_status })
           return
         }
         if (profile.account_status !== 'approved') return
         await refreshData(profile)
         setUser({
           id: profile.id,
-          username: profile.username || profile.email,
+          username: profile.display_name || profile.username || profile.email,
+          displayName: profile.display_name || '',
           email: profile.email,
           role: profile.role === 'worker' ? 'cashier' : 'admin',
           cloudRole: profile.role,
@@ -289,6 +290,13 @@ function App() {
   async function refreshData(cloudProfile = null) {
     const result = cloudProfile ? await loadCloudData(cloudProfile) : await api.loadData()
     if (cloudProfile) {
+      if (cloudProfile.role === 'super_admin') {
+        for (const key of ['currency', 'theme', 'sound']) {
+          const saved = localStorage.getItem(`cashierhub.superadmin.setting.${key}`)
+          if (saved == null) continue
+          result.settings[key] = key === 'sound' ? saved !== 'false' : saved
+        }
+      }
       const localPrinter = await api.getLocalPrinterSettings()
       result.settings = {
         ...result.settings,
@@ -340,7 +348,8 @@ function App() {
       if (profile.account_status === 'pending') {
         setUser({
           id: profile.id,
-          username: profile.username || profile.email,
+          username: profile.display_name || profile.username || profile.email,
+          displayName: profile.display_name || '',
           email: profile.email,
           role: profile.role === 'worker' ? 'cashier' : 'admin',
           cloudRole: profile.role,
@@ -359,7 +368,8 @@ function App() {
       await refreshData(profile)
       setUser({
         id: profile.id,
-        username: profile.username || profile.email,
+        username: profile.display_name || profile.username || profile.email,
+        displayName: profile.display_name || '',
         email: profile.email,
         role: appRole,
         cloudRole: profile.role,
@@ -404,6 +414,7 @@ function App() {
             account_type: accountType,
             company_name: companyName,
             username: String(fullName || '').trim(),
+            display_name: String(fullName || '').trim(),
           },
         },
       })
@@ -453,6 +464,12 @@ function App() {
   const setPersistedSetting = async (key, value) => {
     setError('')
     try {
+      if (user.cloudSession && user.cloudRole === 'super_admin') {
+        localStorage.setItem(`cashierhub.superadmin.setting.${key}`, String(value))
+        setData((current) => ({ ...current, settings: { ...current.settings, [key]: key === 'sound' ? value !== 'false' : value } }))
+        if (key === 'currency') setCurrency(value)
+        return
+      }
       if (user.cloudSession) {
         if (!user.organizationId) return
         await setCloudSetting(user, key, value)
@@ -530,7 +547,7 @@ function App() {
           })
       if (user.cloudSession && settings.printer?.enabled) {
         try {
-          await api.printReceipt({ ...result.receipt, cashier: user.username }, settings.printer)
+          await api.printReceipt({ ...result.receipt, cashier: user.displayName || '—' }, settings.printer)
         } catch (printError) {
           result.printError = printError.message || 'The receipt could not be printed.'
         }
@@ -813,7 +830,8 @@ function App() {
       await refreshData(profile)
       setUser({
         id: profile.id,
-        username: profile.username || profile.email,
+        username: profile.display_name || profile.username || profile.email,
+        displayName: profile.display_name || '',
         email: profile.email,
         role: profile.role === 'worker' ? 'cashier' : 'admin',
         cloudRole: profile.role,
