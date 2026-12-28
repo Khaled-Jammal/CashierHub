@@ -36,13 +36,13 @@ Product images for cloud accounts are stored in the Supabase `product-images` bu
 
 The initial PostgreSQL/Supabase schema is in [supabase/CashierHub_Supabase.sql](supabase/CashierHub_Supabase.sql).
 The follow-up patches [supabase/003_cashierhub_account_deletion_and_checkout.sql](supabase/003_cashierhub_account_deletion_and_checkout.sql) and [supabase/004_cashierhub_online_data.sql](supabase/004_cashierhub_online_data.sql) add account management, currency-aware checkout, online reports, order actions, and product image storage.
-The [supabase/006_temporary_password_reset.sql](supabase/006_temporary_password_reset.sql) patch adds the secure password-change completion RPC used after a super-admin reset.
+The [supabase/006_temporary_password_reset.sql](supabase/006_temporary_password_reset.sql) patch adds super-admin temporary password resets and the secure password-change completion RPC.
 
 Important:
 - Supabase uses PostgreSQL and Supabase Auth. CashierHub checks email/password accounts online.
 - Email confirmation and password policies are configured in Supabase Auth settings.
 - CashierHub uses the public publishable key in the renderer. Never put a service-role key in Electron or the renderer.
-- Super-admin temporary password resets run in the `admin-reset-password` Edge Function. Deploy it with `supabase functions deploy admin-reset-password --project-ref pudegjujbiifaatvpdju`; the service-role key must stay in the Edge Function environment.
+- Super-admin temporary password resets run through an authenticated, super-admin-only database function. The password is hashed in Supabase and the generated temporary password is returned only once to the super-admin.
 
 ## Local Supabase setup
 
@@ -51,10 +51,9 @@ The project contains:
 - `supabase/003_cashierhub_account_deletion_and_checkout.sql`, a follow-up SQL patch to run after the initial schema.
 - `supabase/004_cashierhub_online_data.sql`, the online data permissions and storage patch to run after 003.
 - `supabase/006_temporary_password_reset.sql`, the password reset completion RPC.
-- `supabase/functions/admin-reset-password/index.ts`, the super-admin-only function that creates a one-time temporary password.
 - `supabase/config.toml` for the Supabase CLI.
 - `.env.example` and a local ignored `.env.local` for the public project URL/publishable key.
 - `src/supabaseClient.js`, initialized by `src/main.jsx`.
 
 Run these files in Supabase Dashboard → SQL Editor in order: `CashierHub_Supabase.sql`, `003_cashierhub_account_deletion_and_checkout.sql`, then `004_cashierhub_online_data.sql`. If the initial schema is already installed, run 003 and 004; both patches use `create or replace` for their functions.
-For an existing project with the earlier schema patches installed, run `006_temporary_password_reset.sql`, then deploy `admin-reset-password` with the command above. For a new project, run the initial schema followed by patches 003, 004, and 006. Patch 005 is a destructive account reset and is not part of setup. For each computer, install the current CashierHub build and configure the same Supabase URL and publishable key. Each user signs in with their Supabase Auth email and password.
+For an existing project with the earlier schema patches installed, run `006_temporary_password_reset.sql`. For a new project, run the initial schema followed by patches 003, 004, and 006. Patch 005 is a destructive account reset and is not part of setup. For each computer, install the current CashierHub build and configure the same Supabase URL and publishable key. Each user signs in with their Supabase Auth email and password.

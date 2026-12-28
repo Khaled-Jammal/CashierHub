@@ -806,13 +806,10 @@ function App() {
 
   const sendPasswordReset = async (account) => {
     try {
-      const { data: resetData, error: resetError } = await supabase.functions.invoke('admin-reset-password', {
-        body: { targetUserId: account.id },
+      const { data: resetData, error: resetError } = await supabase.rpc('reset_account_password', {
+        target_user_id: account.id,
       })
-      if (resetError) {
-        const responseError = await resetError.context?.json?.().catch(() => null)
-        throw new Error(responseError?.error || resetError.message)
-      }
+      if (resetError) throw resetError
       if (!resetData?.temporaryPassword) throw new Error('The password reset service returned no temporary password.')
       setResetCredentials({
         name: resetData.name || account.name || account.username || 'User',
