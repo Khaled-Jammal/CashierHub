@@ -32,6 +32,9 @@ enable_signup = true
 double_confirm_changes = true
 enable_confirmations = false
 
+[functions.admin-reset-password]
+verify_jwt = true
+
 [auth.external.google]
 enabled = true
 client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"

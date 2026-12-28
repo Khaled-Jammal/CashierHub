@@ -336,6 +336,17 @@ begin
 end;
 $$;
 
+create or replace function public.complete_password_change()
+returns void language plpgsql security definer set search_path=public
+as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in before completing the password change.'; end if;
+  update public.profiles
+  set must_change_password=false,updated_at=now()
+  where id=auth.uid();
+end;
+$$;
+
 drop function if exists public.checkout_order(jsonb,text,text);
 create or replace function public.checkout_order(p_items jsonb,p_currency text,p_payment_method text,p_organization_id uuid default null)
 returns jsonb language plpgsql security definer set search_path=public
@@ -493,6 +504,7 @@ grant select on public.organizations,public.profiles,public.subscription_plans,p
 grant select,insert,update,delete on public.categories,public.products,public.orders,public.order_items,public.settings,public.draft_carts,public.user_preferences,public.invitations to authenticated;
 grant execute on function public.invite_worker(text),public.approve_company(uuid,timestamptz,timestamptz),public.checkout_order(jsonb,text,text,uuid) to authenticated;
 grant execute on function public.review_account(uuid,text,timestamptz,timestamptz),public.delete_account(uuid) to authenticated;
+grant execute on function public.complete_password_change() to authenticated;
 
 -- Optional application-admin profile backfill.
 do $$

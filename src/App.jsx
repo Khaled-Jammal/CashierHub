@@ -196,6 +196,7 @@ function App() {
   const [showCategoryForm, setShowCategoryForm] = useState(false)
   const [editingCategory, setEditingCategory] = useState(null)
   const [showPasswordForm, setShowPasswordForm] = useState(false)
+  const [resetCredentials, setResetCredentials] = useState(null)
   const [accountPreferences, setAccountPreferences] = useState(DEFAULT_ACCOUNT_PREFERENCES)
   const [todayLabel] = useState(() => new Intl.DateTimeFormat('en', { weekday: 'long', month: 'short', day: 'numeric' }).format(new Date()))
   const audioContext = useRef(null)
@@ -416,8 +417,8 @@ function App() {
       const code = loginError.code || loginError.error_code
       if (code === 'email_not_confirmed' || /email not confirmed/i.test(loginError.message || '')) {
         setAuthError('Email address is not confirmed. Confirm your address in Supabase Authentication > Users, or disable email confirmation in Supabase Authentication > Providers > Email.')
-      } else if (normalizedEmail === 'khaledjammal@cashierhub.com' && /invalid login credentials/i.test(loginError.message || '')) {
-        setAuthError('Supabase Auth could not verify this login. In Supabase Dashboard > Authentication > Users, make sure khaledjammal@cashierhub.com exists and use its Supabase password. The old desktop-only password will not work.')
+      } else if (code === 'invalid_credentials' || /invalid login credentials|invalid credentials/i.test(loginError.message || '')) {
+        setAuthError('Email or password is wrong.')
       } else {
         setAuthError(loginError.message || 'Could not sign in.')
       }
@@ -804,20 +805,22 @@ function App() {
   }
 
   const sendPasswordReset = async (account) => {
-    if (!account.email || account.email === '—') {
-      setError('This account does not have a saved email address.')
-      return
-    }
     try {
-      const resetRedirect = import.meta.env.VITE_PASSWORD_RESET_REDIRECT_URL
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(
-        account.email,
-        resetRedirect ? { redirectTo: resetRedirect } : undefined,
-      )
-      if (resetError) throw resetError
-      showToast(`Password reset email sent to ${account.email}.`)
+      const { data: resetData, error: resetError } = await supabase.functions.invoke('admin-reset-password', {
+        body: { targetUserId: account.id },
+      })
+      if (resetError) {
+        const responseError = await resetError.context?.json?.().catch(() => null)
+        throw new Error(responseError?.error || resetError.message)
+      }
+      if (!resetData?.temporaryPassword) throw new Error('The password reset service returned no temporary password.')
+      setResetCredentials({
+        name: resetData.name || account.name || account.username || 'User',
+        email: resetData.email || account.email,
+        password: resetData.temporaryPassword,
+      })
     } catch (resetError) {
-      setError(resetError.message || 'Could not send the password reset email.')
+      setError(resetError.message || 'Could not reset this account password.')
     }
   }
 
@@ -851,6 +854,8 @@ function App() {
       if (user.cloudSession) {
         const { error: passwordError } = await supabase.auth.updateUser({ password: newPassword })
         if (passwordError) throw passwordError
+        const { error: profileError } = await supabase.rpc('complete_password_change')
+        if (profileError) throw profileError
       } else {
         await api.changePassword({ currentPassword, newPassword })
       }
@@ -1058,6 +1063,7 @@ function App() {
       {showCategoryForm && <CategoryForm category={editingCategory} onClose={() => { setShowCategoryForm(false); setEditingCategory(null) }} onSave={saveCategory} />}
       {showPasswordForm && <PasswordForm forced={forcedPasswordChange} error={error} onClose={() => setShowPasswordForm(false)} onSubmit={changePassword} />}
       {forcedPasswordChange && !showPasswordForm && <PasswordForm forced error={error} onClose={() => {}} onSubmit={changePassword} />}
+      {resetCredentials && <TemporaryPasswordModal credentials={resetCredentials} onClose={() => setResetCredentials(null)} />}
       {toast && <div className="toast"><span>✓</span>{toast}</div>}
     </div>
   )
@@ -1341,7 +1347,7 @@ function TeamView({ users, onReview, onDelete, onInvite, onResetPassword, canInv
               {superAdmin ? <><span>Name: {account.name || '—'} · Username: {account.username || '—'}</span><span>Email: {account.email || '—'} · Role: {account.role === 'admin' ? 'Company admin' : account.role === 'cashier' ? 'Worker' : 'Super admin'}</span><span>Created: {formatAccountDate(account.createdAt)}{account.companyName ? ` · Company: ${account.companyName}` : ''}</span>{account.subscriptionEndsAt && <span>Subscription: {account.subscriptionStatus} · Until {formatAccountDate(account.subscriptionEndsAt, 'UTC')}</span>}</> : <span>{account.role === 'admin' ? `Company administrator${account.companyName ? ` · ${account.companyName}` : ''}` : 'Worker'}</span>}
             </div>
             <span className="status-pill">{account.status}</span>
-            {superAdmin && account.email && account.email !== '—' && <button className="table-action" onClick={() => onResetPassword(account)}>Send password reset</button>}
+            {superAdmin && account.email && account.email !== '—' && <button className="table-action" onClick={() => onResetPassword(account)}>Reset password</button>}
             <button className="table-action danger-action" onClick={() => onDelete(account.id, account.name || account.username, account.role)}>Delete</button>
           </div>
         ))}
@@ -1674,6 +1680,28 @@ function PasswordRecoveryScreen({ onSave }) {
         <button className="primary-button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Update password'}</button>
       </form>
     </main>
+  )
+}
+
+function TemporaryPasswordModal({ credentials, onClose }) {
+  const [copied, setCopied] = useState(false)
+  const copyPassword = async () => {
+    try {
+      await navigator.clipboard.writeText(credentials.password)
+      setCopied(true)
+    } catch {
+      setCopied(false)
+    }
+  }
+  return (
+    <div className="modal-backdrop password-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="modal-card password-modal">
+        <div className="modal-heading"><div><p className="eyebrow">PASSWORD RESET</p><h2>Temporary password created</h2></div><button className="icon-button" type="button" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
+        <p className="modal-description">Give this password to {credentials.name} at {credentials.email}. They will have to choose a new password after signing in. This temporary password is shown only until you close this window.</p>
+        <label className="field-label">Temporary password<input value={credentials.password} readOnly onFocus={(event) => event.currentTarget.select()} /></label>
+        <div className="modal-actions"><button className="secondary-button" type="button" onClick={copyPassword}>{copied ? 'Copied' : 'Copy password'}</button><button className="primary-button" type="button" onClick={onClose}>Done</button></div>
+      </section>
+    </div>
   )
 }
 
