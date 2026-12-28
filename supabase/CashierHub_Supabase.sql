@@ -170,6 +170,10 @@ create or replace function public.is_super_admin()
 returns boolean language sql stable security definer set search_path=public
 as $$ select exists(select 1 from public.profiles where id=auth.uid() and role='super_admin'); $$;
 
+create or replace function public.is_company_admin()
+returns boolean language sql stable security definer set search_path=public
+as $$ select exists(select 1 from public.profiles where id=auth.uid() and role='company_admin' and account_status='approved'); $$;
+
 -- CashierHub uses super-admin approval as the access gate. Confirming at signup
 -- lets pending users sign in to the restricted approval screen.
 create or replace function public.confirm_cashierhub_signup_email()
@@ -323,22 +327,32 @@ begin
 end;
 $$;
 
-create or replace function public.checkout_order(p_items jsonb,p_currency text,p_payment_method text)
+drop function if exists public.checkout_order(jsonb,text,text);
+create or replace function public.checkout_order(p_items jsonb,p_currency text,p_payment_method text,p_organization_id uuid default null)
 returns jsonb language plpgsql security definer set search_path=public
 as $$
 declare
   caller public.profiles;
   item record;
   product record;
+  target_org uuid;
   order_id bigint;
   order_total numeric(14,2):=0;
 begin
   select * into caller from public.profiles where id=auth.uid();
-  if caller.id is null or caller.organization_id is null or caller.account_status!='approved' then
+  if caller.id is null or caller.account_status!='approved' then
     raise exception 'Account is not active.';
   end if;
+  if caller.role='super_admin' then
+    target_org:=p_organization_id;
+  else
+    target_org:=caller.organization_id;
+  end if;
+  if target_org is null or not exists(select 1 from public.organizations where id=target_org) then
+    raise exception 'Choose a valid company before processing an order.';
+  end if;
   insert into public.orders(organization_id,user_id,total,currency,payment_method,status)
-  values(caller.organization_id,caller.id,0,p_currency,p_payment_method,'completed')
+  values(target_org,caller.id,0,p_currency,p_payment_method,'completed')
   returning id into order_id;
 
   for item in
@@ -347,14 +361,14 @@ begin
   loop
     if item.quantity is null or item.quantity < 1 then raise exception 'Invalid quantity.'; end if;
     select * into product from public.products
-      where id=item.id and organization_id=caller.organization_id and is_active=true;
+      where id=item.id and organization_id=target_org and is_active=true;
     if product.id is null then raise exception 'Product not found.'; end if;
     if product.stock_tracked and product.stock < item.quantity then raise exception 'Insufficient stock for %.',product.name; end if;
     if product.stock_tracked then
-      update public.products set stock=stock-item.quantity,updated_at=now() where id=product.id;
+      update public.products set stock=stock-item.quantity,updated_at=now() where id=product.id and organization_id=target_org;
     end if;
     insert into public.order_items(organization_id,order_id,product_id,product_name,quantity,price)
-    values(caller.organization_id,order_id,product.id,product.name,item.quantity,product.price);
+    values(target_org,order_id,product.id,product.name,item.quantity,product.price);
     order_total:=order_total+(product.price*item.quantity);
   end loop;
   update public.orders set total=order_total,updated_at=now() where id=order_id;
@@ -382,13 +396,25 @@ drop policy if exists "profiles super update" on public.profiles;
 create policy "profiles super update" on public.profiles for update using(public.is_super_admin()) with check(public.is_super_admin());
 
 drop policy if exists "org categories" on public.categories;
-create policy "org categories" on public.categories for all using(public.is_super_admin() or organization_id=public.current_org_id()) with check(public.is_super_admin() or organization_id=public.current_org_id());
+drop policy if exists "org categories read" on public.categories;
+drop policy if exists "org categories manage" on public.categories;
+create policy "org categories read" on public.categories for select using(public.is_super_admin() or organization_id=public.current_org_id());
+create policy "org categories manage" on public.categories for all using(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id())) with check(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id()));
 drop policy if exists "org products" on public.products;
-create policy "org products" on public.products for all using(public.is_super_admin() or organization_id=public.current_org_id()) with check(public.is_super_admin() or organization_id=public.current_org_id());
+drop policy if exists "org products read" on public.products;
+drop policy if exists "org products manage" on public.products;
+create policy "org products read" on public.products for select using(public.is_super_admin() or organization_id=public.current_org_id());
+create policy "org products manage" on public.products for all using(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id())) with check(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id()));
 drop policy if exists "org orders" on public.orders;
-create policy "org orders" on public.orders for all using(public.is_super_admin() or organization_id=public.current_org_id()) with check(public.is_super_admin() or organization_id=public.current_org_id());
+drop policy if exists "org orders read" on public.orders;
+drop policy if exists "org orders manage" on public.orders;
+create policy "org orders read" on public.orders for select using(public.is_super_admin() or organization_id=public.current_org_id());
+create policy "org orders manage" on public.orders for all using(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id())) with check(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id()));
 drop policy if exists "org order items" on public.order_items;
-create policy "org order items" on public.order_items for all using(public.is_super_admin() or organization_id=public.current_org_id()) with check(public.is_super_admin() or organization_id=public.current_org_id());
+drop policy if exists "org order items read" on public.order_items;
+drop policy if exists "org order items manage" on public.order_items;
+create policy "org order items read" on public.order_items for select using(public.is_super_admin() or organization_id=public.current_org_id());
+create policy "org order items manage" on public.order_items for all using(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id())) with check(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id()));
 drop policy if exists "org settings" on public.settings;
 create policy "org settings" on public.settings for all using(public.is_super_admin() or organization_id=public.current_org_id()) with check(public.is_super_admin() or organization_id=public.current_org_id());
 drop policy if exists "own drafts" on public.draft_carts;
@@ -396,14 +422,17 @@ create policy "own drafts" on public.draft_carts for all using(user_id=auth.uid(
 drop policy if exists "own preferences" on public.user_preferences;
 create policy "own preferences" on public.user_preferences for all using(user_id=auth.uid()) with check(user_id=auth.uid());
 drop policy if exists "org invitations" on public.invitations;
-create policy "org invitations" on public.invitations for all using(public.is_super_admin() or organization_id=public.current_org_id()) with check(public.is_super_admin() or organization_id=public.current_org_id());
+drop policy if exists "org invitations read" on public.invitations;
+drop policy if exists "org invitations manage" on public.invitations;
+create policy "org invitations read" on public.invitations for select using(public.is_super_admin() or organization_id=public.current_org_id());
+create policy "org invitations manage" on public.invitations for all using(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id())) with check(public.is_super_admin() or (public.is_company_admin() and organization_id=public.current_org_id()));
 drop policy if exists "org subscriptions" on public.subscriptions;
 create policy "org subscriptions" on public.subscriptions for select using(public.is_super_admin() or organization_id=public.current_org_id());
 
 grant usage on schema public to authenticated;
 grant select on public.organizations,public.profiles,public.subscription_plans to authenticated;
 grant select,insert,update,delete on public.categories,public.products,public.orders,public.order_items,public.settings,public.draft_carts,public.user_preferences,public.invitations to authenticated;
-grant execute on function public.invite_worker(text),public.approve_company(uuid,timestamptz,timestamptz),public.checkout_order(jsonb,text,text) to authenticated;
+grant execute on function public.invite_worker(text),public.approve_company(uuid,timestamptz,timestamptz),public.checkout_order(jsonb,text,text,uuid) to authenticated;
 grant execute on function public.review_account(uuid,text,timestamptz,timestamptz),public.delete_account(uuid) to authenticated;
 
 -- Optional application-admin profile backfill.

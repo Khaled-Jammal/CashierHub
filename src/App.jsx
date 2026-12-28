@@ -516,15 +516,11 @@ function App() {
   }
 
   const chargeOrder = async () => {
-    if (user.cloudRole === 'super_admin') {
-      setError('Super-admin product preview is view-only. Sign in to a company account to process orders.')
-      return
-    }
     setBusy(true)
     setError('')
     try {
       const result = user.cloudSession
-        ? await checkoutCloud(user, cart.map(({ id, quantity }) => ({ id, quantity })), currency, paymentMethod)
+        ? await checkoutCloud(user, cart.map(({ id, quantity }) => ({ id, quantity })), currency, paymentMethod, selectedOrganizationId)
         : await api.checkout({
             items: cart.map(({ id, quantity }) => ({ id, quantity })),
             currency,
@@ -956,7 +952,7 @@ function App() {
                 <button className="clear-button" onClick={() => setCart([])} disabled={!cart.length}><Icon name="trash" size={16} /> Clear order</button>
                 <div className="totals"><div className="grand-total"><span>Total</span><strong>{formatMoney(total, currency)}</strong></div></div>
                 <div className="payment-options">{PAYMENT_METHODS.map((method) => <button key={method} className={paymentMethod === method ? 'selected' : ''} onClick={() => setPaymentMethod(method)}>{method === 'Card' ? <Icon name="card" size={16} /> : <span className="payment-dot" />}{method}</button>)}</div>
-                <button className="checkout-button" onClick={chargeOrder} disabled={!cart.length || busy || user.cloudRole === 'super_admin'} title={user.cloudRole === 'super_admin' ? 'Super-admin preview cannot process orders.' : undefined}><span>{busy ? 'Processing…' : `Charge ${formatMoney(total, currency)}`}</span><span>→</span></button>
+                <button className="checkout-button" onClick={chargeOrder} disabled={!cart.length || busy || (user.cloudRole === 'super_admin' && !selectedOrganizationId)}><span>{busy ? 'Processing…' : `Charge ${formatMoney(total, currency)}`}</span><span>→</span></button>
               </div>
             </aside>
           </div>

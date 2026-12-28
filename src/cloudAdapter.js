@@ -242,6 +242,7 @@ function addDays(date, count) {
 }
 
 export async function getCloudReports(profile, selectedDate, period) {
+  if (roleOf(profile) === 'worker') throw new Error('Reports are available to administrators only.')
   const organizationId = organizationIdOf(profile)
   if (!organizationId && roleOf(profile) !== 'super_admin') {
     return { sales: [], today: [], inventory: { products: 0, stock: 0 }, summary: { orders: 0, itemCount: 0, byCurrency: [], items: [] }, chart: { period, points: [] } }
@@ -320,11 +321,12 @@ export async function getCloudReports(profile, selectedDate, period) {
   return { sales, today, inventory, summary, chart: { period, points } }
 }
 
-export async function checkoutCloud(profile, items, currency, paymentMethod) {
+export async function checkoutCloud(profile, items, currency, paymentMethod, organizationId = null) {
   const { data, error } = await supabase.rpc('checkout_order', {
     p_items: items,
     p_currency: currency,
     p_payment_method: paymentMethod,
+    p_organization_id: roleOf(profile) === 'super_admin' ? organizationId : null,
   })
   if (error) throw error
   return data
