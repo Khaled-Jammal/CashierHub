@@ -513,3 +513,8 @@ td { max-width: 300px; padding: 12px 14px; border-top: 1px solid var(--line); co
   .auth-form-side { min-height: 100vh; padding: 24px; }
   .auth-mobile-brand { display: flex; }
 }
+.pending-access { min-height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px; text-align: center; }
+.pending-access .eyebrow { margin-top: 28px; }
+.pending-access h1 { margin: 8px 0; }
+.pending-access > p:not(.eyebrow) { max-width: 560px; line-height: 1.6; }
+.pending-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 20px; }

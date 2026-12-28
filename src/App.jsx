@@ -105,8 +105,8 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
       const result = await onRegister({ email, password, accountType, companyName })
       if (result) {
         setNotice(accountType === 'worker'
-          ? 'Worker account created. It is pending until a company invites this email.'
-          : 'Company account created. Contact Khaled to activate the yearly plan.')
+          ? 'Worker account created. A company must invite this email, then the super admin must approve access.'
+          : 'Company account created. Sign in to view your pending status while the super admin reviews the $39 yearly plan.')
         setPassword('')
         setConfirmPassword('')
       }
@@ -171,6 +171,7 @@ function App() {
   const [loginBusy, setLoginBusy] = useState(false)
   const [authError, setAuthError] = useState('')
   const [dataReady, setDataReady] = useState(false)
+  const [selectedOrganizationId, setSelectedOrganizationId] = useState('')
   const [forcedPasswordChange, setForcedPasswordChange] = useState(false)
   const [renewalRequired, setRenewalRequired] = useState(false)
   const [showProductForm, setShowProductForm] = useState(false)
@@ -183,13 +184,16 @@ function App() {
   const audioContext = useRef(null)
 
   const isAdmin = user?.role === 'admin'
-  const canManageProducts = !user?.cloudSession || user?.cloudRole === 'company_admin'
+  const isSuperAdmin = user?.cloudSession && user?.cloudRole === 'super_admin'
+  const canManageProducts = !user?.cloudSession || user?.cloudRole === 'company_admin' || (isSuperAdmin && Boolean(selectedOrganizationId))
   // Treat persisted/cloud payloads as untrusted at the UI boundary. A stale or
   // malformed record must not take down the Products screen during rendering.
-  const products = Array.isArray(data?.products) ? data.products : EMPTY_PRODUCTS
+  const organizations = Array.isArray(data?.organizations) ? data.organizations : EMPTY_PRODUCTS
+  const activeOrganizationId = user?.cloudRole === 'super_admin' ? selectedOrganizationId : user?.organizationId
+  const products = (Array.isArray(data?.products) ? data.products : EMPTY_PRODUCTS).filter((product) => !isSuperAdmin || product.organizationId === activeOrganizationId)
   const settings = data?.settings || { theme: 'light', sound: true }
-  const categories = Array.isArray(data?.categories) ? data.categories : EMPTY_CATEGORIES
-  const categoryRecords = Array.isArray(data?.categoryRecords) ? data.categoryRecords : EMPTY_CATEGORY_RECORDS
+  const categories = (Array.isArray(data?.categories) ? data.categories : EMPTY_CATEGORIES).filter((name) => !isSuperAdmin || data?.categoryRecords?.some((record) => record.name === name && record.organizationId === activeOrganizationId))
+  const categoryRecords = (Array.isArray(data?.categoryRecords) ? data.categoryRecords : EMPTY_CATEGORY_RECORDS).filter((record) => !isSuperAdmin || record.organizationId === activeOrganizationId)
 
   const refreshPrinters = useCallback(async () => {
     setPrintersBusy(true)
@@ -253,6 +257,10 @@ function App() {
         const { data } = await supabase.auth.getSession()
         if (cancelled || !data.session) return
         const profile = await getProfile(data.session.user.id)
+        if (profile.account_status === 'pending') {
+          setUser({ id: profile.id, username: profile.username || profile.email, email: profile.email, role: profile.role === 'worker' ? 'cashier' : 'admin', cloudRole: profile.role, cloudSession: true, organizationId: profile.organization_id, accountStatus: profile.account_status })
+          return
+        }
         if (profile.account_status !== 'approved') return
         await refreshData(profile)
         setUser({
@@ -264,6 +272,7 @@ function App() {
           mustChangePassword: profile.must_change_password,
           cloudSession: true,
           organizationId: profile.organization_id,
+          accountStatus: profile.account_status,
         })
       } catch {
         // No usable persisted cloud session; the sign-in screen remains available.
@@ -285,6 +294,11 @@ function App() {
       }
     }
     setData(result)
+    if (cloudProfile?.role === 'super_admin') {
+      setSelectedOrganizationId((current) => result.organizations?.some((organization) => organization.id === current)
+        ? current
+        : result.organizations?.[0]?.id || '')
+    }
     setCurrency(result.draft.items.length ? result.draft.currency : result.settings.currency)
     setPaymentMethod(result.draft.paymentMethod)
     const preferences = { ...(result.preferences || DEFAULT_ACCOUNT_PREFERENCES) }
@@ -322,8 +336,16 @@ function App() {
       if (signInError) throw signInError
       const profile = await getProfile(authData.user.id)
       if (profile.account_status === 'pending') {
-        await supabase.auth.signOut()
-        setAuthError('This account is pending administrator approval.')
+        setUser({
+          id: profile.id,
+          username: profile.username || profile.email,
+          email: profile.email,
+          role: profile.role === 'worker' ? 'cashier' : 'admin',
+          cloudRole: profile.role,
+          cloudSession: true,
+          organizationId: profile.organization_id,
+          accountStatus: profile.account_status,
+        })
         return
       }
       if (profile.account_status !== 'approved') {
@@ -342,6 +364,7 @@ function App() {
         mustChangePassword: profile.must_change_password,
         cloudSession: true,
         organizationId: profile.organization_id,
+        accountStatus: profile.account_status,
       })
       if (profile.must_change_password) setForcedPasswordChange(true)
     } catch (loginError) {
@@ -493,6 +516,10 @@ function App() {
   }
 
   const chargeOrder = async () => {
+    if (user.cloudRole === 'super_admin') {
+      setError('Super-admin product preview is view-only. Sign in to a company account to process orders.')
+      return
+    }
     setBusy(true)
     setError('')
     try {
@@ -553,7 +580,7 @@ function App() {
     setError('')
     try {
       if (user.cloudSession) {
-        await saveCloudProduct(user, product)
+        await saveCloudProduct({ ...user, organizationId: user.organizationId || selectedOrganizationId }, product)
         await refreshData(await getProfile(user.id))
         setShowProductForm(false)
         setEditingProduct(null)
@@ -575,7 +602,7 @@ function App() {
     setError('')
     try {
       if (user.cloudSession) {
-        await saveCloudCategory(user, categoryInput.name, categoryInput.id)
+        await saveCloudCategory({ ...user, organizationId: user.organizationId || selectedOrganizationId }, categoryInput.name, categoryInput.id)
         await refreshData(await getProfile(user.id))
         setCategory('All')
         setShowCategoryForm(false)
@@ -602,7 +629,7 @@ function App() {
     if (!window.confirm(message)) return
     try {
       if (user.cloudSession) {
-        await deleteCloudCategory(user, record.id)
+        await deleteCloudCategory({ ...user, organizationId: user.organizationId || selectedOrganizationId }, record.id)
         await refreshData(await getProfile(user.id))
         setCategory('All')
         showToast('Section deleted.')
@@ -639,7 +666,7 @@ function App() {
     if (!window.confirm(`Remove "${product.name}" from the menu? Existing order history will be kept.`)) return
     try {
       if (user.cloudSession) {
-        await deleteCloudProduct(user, product.id)
+        await deleteCloudProduct({ ...user, organizationId: user.organizationId || selectedOrganizationId }, product.id)
         await refreshData(await getProfile(user.id))
         showToast('Product removed from the menu.')
         return
@@ -776,6 +803,34 @@ function App() {
     setForcedPasswordChange(false)
   }
 
+  const checkPendingStatus = async () => {
+    try {
+      const profile = await getProfile(user.id)
+      if (profile.account_status !== 'approved') {
+        setAuthError(profile.account_status === 'rejected' || profile.account_status === 'disabled'
+          ? 'This account is not active. Contact the CashierHub administrator.'
+          : 'Your account is still waiting for super-admin approval.')
+        return
+      }
+      await refreshData(profile)
+      setUser({
+        id: profile.id,
+        username: profile.username || profile.email,
+        email: profile.email,
+        role: profile.role === 'worker' ? 'cashier' : 'admin',
+        cloudRole: profile.role,
+        mustChangePassword: profile.must_change_password,
+        cloudSession: true,
+        organizationId: profile.organization_id,
+        accountStatus: profile.account_status,
+      })
+      setAuthError('')
+      if (profile.must_change_password) setForcedPasswordChange(true)
+    } catch (checkError) {
+      setAuthError(checkError.message || 'Could not check account status.')
+    }
+  }
+
   if (!api?.isDesktop) {
     return <main className="desktop-required"><div className="brand-mark">C<span>H</span></div><h1>Open CashierHub desktop app</h1><p>Sign-in and saved cashier data are available in the Electron app.</p></main>
   }
@@ -793,6 +848,11 @@ function App() {
 
   if (!user) {
     return <div onClickCapture={playClick}><LoginScreen onLogin={handleLogin} onRegister={handleRegister} busy={loginBusy} error={authError} setError={setAuthError} /></div>
+  }
+
+  if (user.cloudSession && user.accountStatus === 'pending') {
+    const worker = user.cloudRole === 'worker'
+    return <main className="desktop-required pending-access"><div className="brand-mark">C<span>H</span></div><p className="eyebrow">ACCOUNT REQUEST</p><h1>Waiting for approval</h1><p>{worker ? user.organizationId ? 'Your company invitation is recorded. The CashierHub super admin must approve your account before you can use the app.' : 'Your worker account is pending. A company must invite your email, then the CashierHub super admin will approve access.' : 'Your company account is pending super-admin approval. The yearly company plan is $39, and approval activates your subscription.'}</p>{authError && <div className="inline-alert error">{authError}</div>}<div className="pending-actions"><button className="primary-button" onClick={checkPendingStatus}>Check approval status</button><button className="secondary-button" onClick={logout}>Sign out</button></div></main>
   }
 
   const navItems = [
@@ -896,7 +956,7 @@ function App() {
                 <button className="clear-button" onClick={() => setCart([])} disabled={!cart.length}><Icon name="trash" size={16} /> Clear order</button>
                 <div className="totals"><div className="grand-total"><span>Total</span><strong>{formatMoney(total, currency)}</strong></div></div>
                 <div className="payment-options">{PAYMENT_METHODS.map((method) => <button key={method} className={paymentMethod === method ? 'selected' : ''} onClick={() => setPaymentMethod(method)}>{method === 'Card' ? <Icon name="card" size={16} /> : <span className="payment-dot" />}{method}</button>)}</div>
-                <button className="checkout-button" onClick={chargeOrder} disabled={!cart.length || busy}><span>{busy ? 'Processing…' : `Charge ${formatMoney(total, currency)}`}</span><span>→</span></button>
+                <button className="checkout-button" onClick={chargeOrder} disabled={!cart.length || busy || user.cloudRole === 'super_admin'} title={user.cloudRole === 'super_admin' ? 'Super-admin preview cannot process orders.' : undefined}><span>{busy ? 'Processing…' : `Charge ${formatMoney(total, currency)}`}</span><span>→</span></button>
               </div>
             </aside>
           </div>
@@ -905,7 +965,7 @@ function App() {
         {section === 'orders' && <OrdersView orders={data?.orders || []} archivedOrders={data?.archivedOrders || []} isAdmin={isAdmin} onArchive={archiveOrder} onDeleteArchived={deleteArchivedOrder} />}
         {section === 'reports' && isAdmin && <ReportsView reports={data?.reports} orders={data?.orders || []} profile={user} isCloud={!!user.cloudSession} />}
         {section === 'products' && isAdmin && (canManageProducts
-          ? <ProductsView products={products} categories={categoryRecords} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />
+          ? <ProductsView products={products} categories={categoryRecords} organizations={isSuperAdmin ? organizations : []} selectedOrganizationId={selectedOrganizationId} onSelectOrganization={(id) => { setSelectedOrganizationId(id); setCategory('All') }} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />
           : <section className="page-section"><div className="section-heading"><div><p className="eyebrow">MENU MANAGEMENT</p><h2>Products & inventory</h2></div></div><div className="content-card"><h3>Choose a company account to manage products</h3><p className="muted-copy">Products belong to a company. Sign in with that company’s administrator account to add, edit, and remove products.</p></div></section>)}
         {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onDelete={deleteUser} onInvite={inviteWorker} canInvite={user.cloudRole === 'company_admin'} superAdmin={user.cloudRole === 'super_admin'} protectedUserId={user.id} />}
         {section === 'subscription' && user.cloudRole === 'company_admin' && <SubscriptionView />}
@@ -1079,12 +1139,12 @@ function SalesChart({ points, currency, period }) {
   )
 }
 
-function ProductsView({ products, categories, onAdd, onEdit, onDelete, onAddCategory, onEditCategory, onDeleteCategory }) {
+function ProductsView({ products, categories, organizations = [], selectedOrganizationId, onSelectOrganization, onAdd, onEdit, onDelete, onAddCategory, onEditCategory, onDeleteCategory }) {
   const productRows = Array.isArray(products) ? products : []
   const categoryRows = Array.isArray(categories) ? categories.filter((record) => record && typeof record.name === 'string') : []
   return (
     <section className="page-section">
-      <div className="section-heading"><div><p className="eyebrow">MENU MANAGEMENT</p><h2>Products & inventory</h2></div><div className="heading-actions"><button className="secondary-button compact-button" onClick={onAddCategory}><Icon name="plus" size={16} /> Add section</button><button className="primary-button compact-button" onClick={onAdd}><Icon name="plus" size={17} /> Add product</button></div></div>
+      <div className="section-heading"><div><p className="eyebrow">MENU MANAGEMENT</p><h2>Products & inventory</h2>{organizations.length > 0 && <label className="field-label">Company<select value={selectedOrganizationId || ''} onChange={(event) => onSelectOrganization(event.target.value)}>{organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}</select></label>}</div><div className="heading-actions"><button className="secondary-button compact-button" onClick={onAddCategory} disabled={!selectedOrganizationId && organizations.length > 0}><Icon name="plus" size={16} /> Add section</button><button className="primary-button compact-button" onClick={onAdd} disabled={!selectedOrganizationId && organizations.length > 0}><Icon name="plus" size={17} /> Add product</button></div></div>
       <div className="table-card">
         {productRows.length === 0 ? <div className="empty-state"><h3>Your menu is empty</h3><p>Add products to start taking orders.</p><button className="primary-button compact-button" onClick={onAdd}>Add first product</button></div> : <div className="table-scroll"><table><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>USD PRICE</th><th>LB PRICE</th><th>STOCK</th><th className="align-right">ACTIONS</th></tr></thead><tbody>
           {productRows.map((product) => <tr key={product.id}><td><div className="product-table-name"><span className="mini-product-image">{product.imageUrl ? <img src={product.imageUrl} alt="" style={{ objectFit: product.imageFit || 'cover' }} /> : String(product.category || 'P').slice(0, 1)}</span><strong>{product.name || 'Unnamed product'}</strong></div></td><td>{product.category || 'Uncategorized'}</td><td>{formatMoney(product.priceUsd, 'USD')}</td><td>{formatMoney(product.priceLb, 'LB')}</td><td>{product.stockTracked ? <span className={product.stock < 6 ? 'stock-low' : ''}>{product.stock}</span> : <span className="muted-copy">Not tracked</span>}</td><td className="align-right"><button className="table-action" onClick={() => onEdit(product)}>Edit</button><button className="table-action danger-action" onClick={() => onDelete(product)}>Remove</button></td></tr>)}
@@ -1094,7 +1154,7 @@ function ProductsView({ products, categories, onAdd, onEdit, onDelete, onAddCate
         <div className="subsection-heading"><div><h3>Menu sections</h3><p>Group products into sections such as coffee, candy, or bar.</p></div><span className="soft-count">{categoryRows.length}</span></div>
         {categoryRows.length === 0 ? <p className="muted-copy">No sections yet. Add one to organize your products.</p> : <div className="category-list">{categoryRows.map((record) => <div className="category-row" key={record.id}><div className="category-symbol">{record.name.slice(0, 1).toUpperCase()}</div><div className="category-row-name"><strong>{record.name}</strong><span>{record.productCount} product{record.productCount === 1 ? '' : 's'}</span></div><button className="table-action" onClick={() => onEditCategory(record)}>Rename</button><button className="table-action danger-action" onClick={() => onDeleteCategory(record)}>Delete</button></div>)}</div>}
       </div>
-      <p className="page-footnote">New products are not stock tracked. Existing inventory counts continue to update with sales; changing or removing a product won't alter completed order history.</p>
+      <p className="page-footnote">Leave stock quantity empty for unlimited stock. Enter a whole number to track inventory and reduce it as orders are completed. Changing or removing a product won't alter completed order history.</p>
     </section>
   )
 }
@@ -1166,22 +1226,22 @@ function TeamView({ users, onReview, onDelete, onInvite, canInvite, superAdmin, 
     <section className="page-section">
       <div className="section-heading"><div><p className="eyebrow">{superAdmin ? 'APPLICATION SUPER ADMIN' : 'USER MANAGEMENT'}</p><h2>{superAdmin ? 'Super admin dashboard' : 'Users'}</h2></div><span className="muted-count">{pending.length} awaiting review</span></div>
       {canInvite && <div className="content-card"><h3>Invite a worker</h3><p>Worker accounts are free and remain pending until invited.</p><form onSubmit={submitInvite}><label className="field-label">Worker email<input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} required /></label>{inviteError && <div className="inline-alert error">{inviteError}</div>}<button className="primary-button compact-button" type="submit">Invite worker</button></form></div>}
-      <div className="content-card">
+      {superAdmin && <div className="content-card">
         <h3>Access requests</h3>
         {pending.length === 0 ? <p className="muted-copy">No pending account requests.</p> : <div className="request-list">{pending.map((account) => {
-          const dates = defaultApprovalDates(account.id)
+          const companyRequest = account.role === 'admin'
+          const linkedWorkerRequest = account.role === 'cashier' && Boolean(account.organizationId)
+          const dates = companyRequest ? defaultApprovalDates(account.id) : null
           return (
             <div className="request-row" key={account.id}>
               <div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div>
-              <div className="request-person"><strong>{account.username}</strong><span>{account.role === 'admin' ? `Company administrator${account.companyName ? ` · ${account.companyName}` : ''}` : 'Cashier/worker'} · requested {new Date(`${account.createdAt.replace(' ', 'T')}Z`).toLocaleDateString()}</span></div>
-              <label className="field-label">Start date<input type="date" value={dates.start} onChange={(event) => setApprovalDate(account.id, 'start', event.target.value)} /></label>
-              <label className="field-label">End date<input type="date" value={dates.end} onChange={(event) => setApprovalDate(account.id, 'end', event.target.value)} /></label>
-              <button className="approve-button" onClick={() => approve(account)}><Icon name="check" size={15} /> Accept</button>
-              <button className="reject-button" onClick={() => onReview(account.id, 'rejected')}><Icon name="close" size={15} /> Reject</button>
+              <div className="request-person"><strong>{account.username}</strong><span>{companyRequest ? 'Company administrator · $39 yearly plan' : linkedWorkerRequest ? 'Worker invited by a company · waiting for super-admin approval' : 'New worker account · not linked to a company yet'} · requested {new Date(`${account.createdAt.replace(' ', 'T')}Z`).toLocaleDateString()}</span></div>
+              {companyRequest && <><label className="field-label">Start date<input type="date" value={dates.start} onChange={(event) => setApprovalDate(account.id, 'start', event.target.value)} /></label><label className="field-label">End date<input type="date" value={dates.end} onChange={(event) => setApprovalDate(account.id, 'end', event.target.value)} /></label><button className="approve-button" onClick={() => approve(account)}><Icon name="check" size={15} /> Accept</button><button className="reject-button" onClick={() => onReview(account.id, 'rejected')}><Icon name="close" size={15} /> Reject</button></>}
+              {linkedWorkerRequest && <button className="approve-button" onClick={() => onReview(account.id, 'approved')}><Icon name="check" size={15} /> Accept worker</button>}
             </div>
           )
         })}</div>}
-      </div>
+      </div>}
       {superAdmin && <div className="content-card staff-card"><h3>Approved users <span className="soft-count">{active.length}</span></h3>{active.length ? active.map((account) => <div className="staff-row" key={account.id}><div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div><div className="request-person"><strong>{account.username}</strong><span>{account.role === 'admin' ? account.companyName || 'Company administrator' : 'Cashier/worker'}</span></div><span className="status-pill approved-pill">{account.subscriptionEnd ? `${account.subscriptionStart || 'Start'} — ${account.subscriptionEnd}` : 'Active'}</span>{account.id !== protectedUserId && account.role !== 'super_admin' && <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username, account.role)}>Delete</button>}</div>) : <p className="muted-copy">No users approved yet.</p>}</div>}
       <div className="content-card staff-card">
         <h3>{superAdmin ? 'All users' : 'Invited users'} <span className="soft-count">{(superAdmin ? users.filter((account) => account.id !== protectedUserId) : users.filter((account) => account.role === 'cashier')).length}</span></h3>
@@ -1407,8 +1467,8 @@ function ProductForm({ product, categories, isCloud, onClose, onSave }) {
       category: form.get('category'),
       priceUsd: form.get('priceUsd'),
       priceLb: form.get('priceLb'),
-      stock: product?.stockTracked ? form.get('stock') : null,
-      trackStock: product?.stockTracked === true,
+      stock: String(form.get('stock') || '').trim() || null,
+      trackStock: String(form.get('stock') || '').trim() !== '',
       imageUrl,
       imageFit,
     }
@@ -1430,7 +1490,7 @@ function ProductForm({ product, categories, isCloud, onClose, onSave }) {
           <label className="field-label">Category<input name="category" list="category-options" defaultValue={product?.category || ''} required maxLength={40} placeholder="e.g. Candy, Bar, Coffee" /><datalist id="category-options">{categories.map((name) => <option key={name} value={name} />)}</datalist></label>
           <label className="field-label">Price in USD<input name="priceUsd" type="number" min="0" step="0.01" defaultValue={product?.priceUsd ?? ''} required /></label>
           <label className="field-label">Price in LB<input name="priceLb" type="number" min="0" step="1" defaultValue={product?.priceLb ?? ''} placeholder="Enter separate LB price" /></label>
-          {product?.stockTracked && <label className="field-label">Stock quantity<input name="stock" type="number" min="0" step="1" defaultValue={product.stock} required /></label>}
+          <label className="field-label">Stock quantity (optional)<input name="stock" type="number" min="0" step="1" defaultValue={product?.stockTracked ? product.stock : ''} placeholder="Leave empty for unlimited" /></label>
           <div className="field-label image-field">Product image
             <div className="image-picker">
               <div className="image-frame">{imageUrl ? <img src={imageUrl} alt="Product preview" style={{ objectFit: imageFit }} /> : <span className="image-empty"><Icon name="image" size={24} /></span>}</div>

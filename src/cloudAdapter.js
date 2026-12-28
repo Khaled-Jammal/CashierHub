@@ -78,27 +78,46 @@ export async function getProfile(userId) {
 
 export async function loadCloudData(profile) {
   if (profile.role === 'super_admin') {
-    const { data: users, error: usersError } = await fetchAll(supabase
-      .from('profiles')
-      .select('id,email,username,role,account_status,organization_id,created_at')
-      .order('created_at', { ascending: false }))
-    if (usersError) throw usersError
+    const [usersResult, organizationsResult, categoriesResult, productsResult] = await Promise.all([
+      fetchAll(supabase.from('profiles').select('id,email,username,role,account_status,organization_id,created_at').order('created_at', { ascending: false })),
+      fetchAll(supabase.from('organizations').select('id,name').order('name')),
+      fetchAll(supabase.from('categories').select('id,organization_id,name')),
+      fetchAll(supabase.from('products').select('id,organization_id,name,price,price_lbp,stock,category_id,image_path,image_fit,is_active,stock_tracked').eq('is_active', true).order('name')),
+    ])
+    for (const result of [usersResult, organizationsResult, categoriesResult, productsResult]) if (result.error) throw result.error
+    const categoryById = new Map((categoriesResult.data || []).map((entry) => [entry.id, entry]))
+    const productRows = productsResult.data || []
+    const categoryRows = categoriesResult.data || []
     return {
-      products: [],
-      categories: [],
-      categoryRecords: [],
+      products: productRows.map((product) => ({
+        id: product.id,
+        organizationId: product.organization_id,
+        name: product.name,
+        priceUsd: Number(product.price),
+        priceLb: product.price_lbp == null ? null : Number(product.price_lbp),
+        stock: product.stock,
+        stockTracked: product.stock_tracked,
+        active: product.is_active,
+        imageUrl: product.image_path,
+        imageFit: product.image_fit,
+        category: categoryById.get(product.category_id)?.name || null,
+      })),
+      categories: [...new Set(categoryRows.map((entry) => entry.name))],
+      categoryRecords: categoryRows.map((entry) => ({ id: entry.id, organizationId: entry.organization_id, name: entry.name, productCount: productRows.filter((product) => product.category_id === entry.id).length })),
+      organizations: organizationsResult.data || [],
       settings: emptySettings,
       preferences: { imageSize: 50, fontSize: 50, toolbarSize: 50 },
       draft: { items: [], currency: 'USD', paymentMethod: 'Card' },
       orders: [],
       archivedOrders: [],
       reports: null,
-      users: users.map((entry) => ({
+      users: (usersResult.data || []).map((entry) => ({
         id: entry.id,
         username: entry.username || entry.email,
         role: entry.role === 'company_admin' ? 'admin' : entry.role === 'worker' ? 'cashier' : entry.role,
         status: entry.account_status,
         createdAt: entry.created_at,
+        organizationId: entry.organization_id,
       })),
     }
   }
@@ -318,7 +337,7 @@ export async function deleteCloudAccount(userId) {
 
 export async function saveCloudProduct(profile, product) {
   const organizationId = organizationIdOf(profile)
-  if (!organizationId || roleOf(profile) !== 'company_admin') {
+  if (!organizationId || !['company_admin', 'super_admin'].includes(roleOf(profile))) {
     throw new Error('Sign in as an approved company administrator to manage products.')
   }
   let categoryId = product.categoryId || null
@@ -378,14 +397,14 @@ export async function saveCloudProduct(profile, product) {
 
 export async function deleteCloudProduct(profile, id) {
   const organizationId = organizationIdOf(profile)
-  if (!organizationId || roleOf(profile) !== 'company_admin') throw new Error('Sign in as an approved company administrator to manage products.')
+  if (!organizationId || !['company_admin', 'super_admin'].includes(roleOf(profile))) throw new Error('Sign in as an approved company administrator to manage products.')
   const { error } = await supabase.from('products').delete().eq('id', id).eq('organization_id', organizationId)
   if (error) throw error
 }
 
 export async function saveCloudCategory(profile, name, id) {
   const organizationId = organizationIdOf(profile)
-  if (!organizationId || roleOf(profile) !== 'company_admin') throw new Error('Sign in as an approved company administrator to manage product sections.')
+  if (!organizationId || !['company_admin', 'super_admin'].includes(roleOf(profile))) throw new Error('Sign in as an approved company administrator to manage product sections.')
   const payload = { organization_id: organizationId, name }
   const query = id
     ? supabase.from('categories').update(payload).eq('id', id).eq('organization_id', organizationId)
@@ -396,7 +415,7 @@ export async function saveCloudCategory(profile, name, id) {
 
 export async function deleteCloudCategory(profile, id) {
   const organizationId = organizationIdOf(profile)
-  if (!organizationId || roleOf(profile) !== 'company_admin') throw new Error('Sign in as an approved company administrator to manage product sections.')
+  if (!organizationId || !['company_admin', 'super_admin'].includes(roleOf(profile))) throw new Error('Sign in as an approved company administrator to manage product sections.')
   const { error: updateError } = await supabase.from('products').update({ category_id: null }).eq('category_id', id).eq('organization_id', organizationId)
   if (updateError) throw updateError
   const { error } = await supabase.from('categories').delete().eq('id', id).eq('organization_id', organizationId)
