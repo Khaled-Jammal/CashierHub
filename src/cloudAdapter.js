@@ -48,6 +48,14 @@ function booleanSetting(rows, key) {
   return settingValue(rows, key) !== 'false'
 }
 
+function organizationIdOf(profile) {
+  return profile?.organization_id ?? profile?.organizationId ?? null
+}
+
+function roleOf(profile) {
+  return profile?.cloudRole ?? profile?.role
+}
+
 async function fetchAll(query) {
   const rows = []
   for (let start = 0; ; start += 1000) {
@@ -215,14 +223,15 @@ function addDays(date, count) {
 }
 
 export async function getCloudReports(profile, selectedDate, period) {
-  if (!profile.organization_id && profile.role !== 'super_admin') {
+  const organizationId = organizationIdOf(profile)
+  if (!organizationId && roleOf(profile) !== 'super_admin') {
     return { sales: [], today: [], inventory: { products: 0, stock: 0 }, summary: { orders: 0, itemCount: 0, byCurrency: [], items: [] }, chart: { period, points: [] } }
   }
   let ordersQuery = supabase.from('orders').select('id,total,currency,status,archived,created_at,order_items(product_id,product_name,quantity,price)').eq('status', 'completed')
   let productsQuery = supabase.from('products').select('id,stock,stock_tracked').eq('is_active', true)
-  if (profile.organization_id) {
-    ordersQuery = ordersQuery.eq('organization_id', profile.organization_id)
-    productsQuery = productsQuery.eq('organization_id', profile.organization_id)
+  if (organizationId) {
+    ordersQuery = ordersQuery.eq('organization_id', organizationId)
+    productsQuery = productsQuery.eq('organization_id', organizationId)
   }
   const [ordersResult, productsResult] = await Promise.all([
     fetchAll(ordersQuery),
@@ -308,12 +317,16 @@ export async function deleteCloudAccount(userId) {
 }
 
 export async function saveCloudProduct(profile, product) {
+  const organizationId = organizationIdOf(profile)
+  if (!organizationId || roleOf(profile) !== 'company_admin') {
+    throw new Error('Sign in as an approved company administrator to manage products.')
+  }
   let categoryId = product.categoryId || null
   if (!categoryId && product.category) {
     const { data: category } = await supabase
       .from('categories')
       .select('id')
-      .eq('organization_id', profile.organization_id)
+      .eq('organization_id', organizationId)
       .eq('name', product.category)
       .maybeSingle()
     categoryId = category?.id || null
@@ -325,7 +338,7 @@ export async function saveCloudProduct(profile, product) {
     const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }[match[1]]
     const bytes = Uint8Array.from(atob(match[2]), (character) => character.charCodeAt(0))
     if (bytes.byteLength > 10 * 1024 * 1024) throw new Error('Product images must be 10 MB or smaller.')
-    const objectPath = `${profile.organization_id}/${crypto.randomUUID()}.${extension}`
+    const objectPath = `${organizationId}/${crypto.randomUUID()}.${extension}`
     const { error: uploadError } = await supabase.storage.from('product-images').upload(objectPath, bytes, {
       contentType: match[1],
       upsert: false,
@@ -334,7 +347,7 @@ export async function saveCloudProduct(profile, product) {
     imagePath = supabase.storage.from('product-images').getPublicUrl(objectPath).data.publicUrl
   }
   const payload = {
-    organization_id: profile.organization_id,
+    organization_id: organizationId,
     name: product.name,
     price: product.priceUsd,
     price_lbp: product.priceLb,
@@ -345,7 +358,7 @@ export async function saveCloudProduct(profile, product) {
     image_fit: product.imageFit || 'cover',
   }
   const query = product.id
-    ? supabase.from('products').update(payload).eq('id', product.id).eq('organization_id', profile.organization_id).select('id').single()
+    ? supabase.from('products').update(payload).eq('id', product.id).eq('organization_id', organizationId).select('id').single()
     : supabase.from('products').insert(payload).select('id').single()
   const { data, error } = await query
   if (error) throw error
@@ -353,29 +366,37 @@ export async function saveCloudProduct(profile, product) {
 }
 
 export async function deleteCloudProduct(profile, id) {
-  const { error } = await supabase.from('products').delete().eq('id', id).eq('organization_id', profile.organization_id)
+  const organizationId = organizationIdOf(profile)
+  if (!organizationId || roleOf(profile) !== 'company_admin') throw new Error('Sign in as an approved company administrator to manage products.')
+  const { error } = await supabase.from('products').delete().eq('id', id).eq('organization_id', organizationId)
   if (error) throw error
 }
 
 export async function saveCloudCategory(profile, name, id) {
-  const payload = { organization_id: profile.organization_id, name }
+  const organizationId = organizationIdOf(profile)
+  if (!organizationId || roleOf(profile) !== 'company_admin') throw new Error('Sign in as an approved company administrator to manage product sections.')
+  const payload = { organization_id: organizationId, name }
   const query = id
-    ? supabase.from('categories').update(payload).eq('id', id).eq('organization_id', profile.organization_id)
+    ? supabase.from('categories').update(payload).eq('id', id).eq('organization_id', organizationId)
     : supabase.from('categories').insert(payload)
   const { error } = await query
   if (error) throw error
 }
 
 export async function deleteCloudCategory(profile, id) {
-  const { error: updateError } = await supabase.from('products').update({ category_id: null }).eq('category_id', id).eq('organization_id', profile.organization_id)
+  const organizationId = organizationIdOf(profile)
+  if (!organizationId || roleOf(profile) !== 'company_admin') throw new Error('Sign in as an approved company administrator to manage product sections.')
+  const { error: updateError } = await supabase.from('products').update({ category_id: null }).eq('category_id', id).eq('organization_id', organizationId)
   if (updateError) throw updateError
-  const { error } = await supabase.from('categories').delete().eq('id', id).eq('organization_id', profile.organization_id)
+  const { error } = await supabase.from('categories').delete().eq('id', id).eq('organization_id', organizationId)
   if (error) throw error
 }
 
 export async function setCloudSetting(profile, key, value) {
+  const organizationId = organizationIdOf(profile)
+  if (!organizationId) throw new Error('This account is not attached to a company.')
   const { error } = await supabase.from('settings').upsert({
-    organization_id: profile.organization_id,
+    organization_id: organizationId,
     setting_key: key,
     setting_value: String(value),
   }, { onConflict: 'organization_id,setting_key' })
@@ -383,8 +404,10 @@ export async function setCloudSetting(profile, key, value) {
 }
 
 export async function setCloudPreference(profile, key, value) {
+  const organizationId = organizationIdOf(profile)
+  if (!organizationId) throw new Error('This account is not attached to a company.')
   const { error } = await supabase.from('user_preferences').upsert({
-    organization_id: profile.organization_id,
+    organization_id: organizationId,
     user_id: profile.id,
     preference_key: key,
     preference_value: value,
@@ -393,6 +416,8 @@ export async function setCloudPreference(profile, key, value) {
 }
 
 export async function setCloudPrinterSettings(profile, printer) {
+  const organizationId = organizationIdOf(profile)
+  if (!organizationId || roleOf(profile) !== 'company_admin') throw new Error('Sign in as an approved company administrator to manage receipt settings.')
   const values = {
     receiptPaperWidth: printer.paperWidth,
     receiptCompanyName: printer.companyName,
@@ -407,7 +432,7 @@ export async function setCloudPrinterSettings(profile, printer) {
     receiptShowTotalUsd: printer.showTotalUsd,
   }
   const rows = Object.entries(values).map(([setting_key, value]) => ({
-    organization_id: profile.organization_id,
+    organization_id: organizationId,
     setting_key,
     setting_value: String(value),
   }))

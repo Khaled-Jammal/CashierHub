@@ -183,6 +183,7 @@ function App() {
   const audioContext = useRef(null)
 
   const isAdmin = user?.role === 'admin'
+  const canManageProducts = !user?.cloudSession || user?.cloudRole === 'company_admin'
   const products = data?.products || EMPTY_PRODUCTS
   const settings = data?.settings || { theme: 'light', sound: true }
   const categories = data?.categories || EMPTY_CATEGORIES
@@ -345,7 +346,9 @@ function App() {
       if (loginError.locked) setRenewalRequired(true)
       const code = loginError.code || loginError.error_code
       if (code === 'email_not_confirmed' || /email not confirmed/i.test(loginError.message || '')) {
-        setAuthError('Email address is not confirmed. Confirm khaledjammal@cashierhub in Supabase Authentication > Users, or disable email confirmation in Supabase Authentication > Providers > Email.')
+        setAuthError('Email address is not confirmed. Confirm your address in Supabase Authentication > Users, or disable email confirmation in Supabase Authentication > Providers > Email.')
+      } else if (normalizedEmail === 'khaledjammal@cashierhub.com' && /invalid login credentials/i.test(loginError.message || '')) {
+        setAuthError('Supabase Auth could not verify this login. In Supabase Dashboard > Authentication > Users, make sure khaledjammal@cashierhub.com exists and use its Supabase password. The old desktop-only password will not work.')
       } else {
         setAuthError(loginError.message || 'Could not sign in.')
       }
@@ -536,6 +539,7 @@ function App() {
   }
 
   const changeSection = (nextSection) => {
+    if (nextSection === 'products' && !canManageProducts) return
     if (nextSection === 'reports' || nextSection === 'products' || nextSection === 'team' || nextSection === 'printer' || nextSection === 'subscription') {
       if (!isAdmin && nextSection !== 'settings') return
     }
@@ -795,7 +799,7 @@ function App() {
     { id: 'orders', label: 'Orders', icon: 'orders' },
     ...(isAdmin ? [
       { id: 'reports', label: 'Reports', icon: 'reports' },
-      { id: 'products', label: 'Products', icon: 'products' },
+      ...(canManageProducts ? [{ id: 'products', label: 'Products', icon: 'products' }] : []),
       { id: 'team', label: 'Users', icon: 'team' },
       ...(user.cloudRole === 'company_admin' ? [{ id: 'subscription', label: 'Subscription', icon: 'settings' }] : []),
       { id: 'printer', label: 'Printer', icon: 'printer' },
@@ -893,7 +897,7 @@ function App() {
 
         {section === 'orders' && <OrdersView orders={data?.orders || []} archivedOrders={data?.archivedOrders || []} isAdmin={isAdmin} onArchive={archiveOrder} onDeleteArchived={deleteArchivedOrder} />}
         {section === 'reports' && isAdmin && <ReportsView reports={data?.reports} orders={data?.orders || []} profile={user} isCloud={!!user.cloudSession} />}
-        {section === 'products' && isAdmin && <ProductsView products={products} categories={categoryRecords} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />}
+        {section === 'products' && isAdmin && canManageProducts && <ProductsView products={products} categories={categoryRecords} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />}
         {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onDelete={deleteUser} onInvite={inviteWorker} canInvite={user.cloudRole === 'company_admin'} superAdmin={user.cloudRole === 'super_admin'} protectedUserId={user.id} />}
         {section === 'subscription' && user.cloudRole === 'company_admin' && <SubscriptionView />}
         {section === 'settings' && <SettingsView settings={settings} user={user} preferences={accountPreferences} onPreference={changeAccountPreference} onSetting={setPersistedSetting} onPasswordChange={() => setShowPasswordForm(true)} onLogout={logout} onInteract={playInterfaceSound} />}
@@ -1096,7 +1100,7 @@ function SubscriptionView() {
           <li>Free worker accounts invited to your company</li>
         </ul>
         <p><strong>Subscription activation:</strong> contact Khaled Jammal.</p>
-        <p>Email: <a href="mailto:khaledjammal@cashierhub">khaledjammal@cashierhub</a></p>
+        <p>Email: <a href="mailto:khaledjammal@cashierhub.com">khaledjammal@cashierhub.com</a></p>
         <p>Phone: <a href="tel:+96170975519">+961 70 975 519</a></p>
       </div>
     </section>

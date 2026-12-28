@@ -1,6 +1,6 @@
 -- CashierHub Supabase schema
 -- Run once in Supabase SQL Editor.
--- Create the super-admin Auth user khaledjammal@cashierhub in Authentication,
+-- Create the super-admin Auth user khaledjammal@cashierhub.com in Authentication,
 -- then set its password and run this file.
 
 create extension if not exists pgcrypto;
@@ -178,9 +178,9 @@ declare
   org_id uuid;
   invite record;
 begin
-  if lower(coalesce(new.email,''))='khaledjammal@cashierhub' then
+  if lower(coalesce(new.email,'')) in ('khaledjammal@cashierhub','khaledjammal@cashierhub.com') then
     insert into public.profiles(id,organization_id,email,username,role,account_status)
-    values(new.id,null,new.email,'khaledjammal@cashierhub','super_admin','approved')
+    values(new.id,null,new.email,new.email,'super_admin','approved')
     on conflict(id) do update set email=excluded.email,username=excluded.username,role='super_admin',account_status='approved',organization_id=null,updated_at=now();
     return new;
   end if;
@@ -335,10 +335,10 @@ grant execute on function public.invite_worker(text),public.approve_company(uuid
 do $$
 declare admin_id uuid;
 begin
-  select id into admin_id from auth.users where lower(email)= 'khaledjammal@cashierhub' limit 1;
+  select id into admin_id from auth.users where lower(email) in ('khaledjammal@cashierhub','khaledjammal@cashierhub.com') limit 1;
   if admin_id is not null then
     insert into public.profiles(id,organization_id,email,username,role,account_status)
-    values(admin_id,null,'khaledjammal@cashierhub','khaledjammal@cashierhub','super_admin','approved')
+    select id,null,email,email,'super_admin','approved' from auth.users where id=admin_id
     on conflict(id) do update set organization_id=null,email=excluded.email,username=excluded.username,role='super_admin',account_status='approved',updated_at=now();
   end if;
 end;
