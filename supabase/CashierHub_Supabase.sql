@@ -338,11 +338,21 @@ declare
   target_org uuid;
   order_id bigint;
   order_total numeric(14,2):=0;
+  usd_total numeric(14,2):=0;
+  lb_total numeric(18,2):=0;
+  lb_total_available boolean:=true;
+  line_price numeric(18,2);
+  receipt_items jsonb:='[]'::jsonb;
+  order_created_at timestamptz;
 begin
   select * into caller from public.profiles where id=auth.uid();
   if caller.id is null or caller.account_status!='approved' then
     raise exception 'Account is not active.';
   end if;
+  if p_currency is null or p_currency not in ('USD','LB') then raise exception 'Choose USD or LB currency.'; end if;
+  if p_payment_method is null or p_payment_method not in ('Cash','Card','Mobile') then raise exception 'Choose a valid payment method.'; end if;
+  if jsonb_typeof(p_items) is distinct from 'array' then raise exception 'Order items must be a list.'; end if;
+  if jsonb_array_length(p_items)=0 then raise exception 'Add at least one product before charging.'; end if;
   if caller.role='super_admin' then
     target_org:=p_organization_id;
   else
@@ -353,7 +363,7 @@ begin
   end if;
   insert into public.orders(organization_id,user_id,total,currency,payment_method,status)
   values(target_org,caller.id,0,p_currency,p_payment_method,'completed')
-  returning id into order_id;
+  returning id,created_at into order_id,order_created_at;
 
   for item in
     select (value->>'id')::bigint id,(value->>'quantity')::integer quantity
@@ -364,15 +374,48 @@ begin
       where id=item.id and organization_id=target_org and is_active=true;
     if product.id is null then raise exception 'Product not found.'; end if;
     if product.stock_tracked and product.stock < item.quantity then raise exception 'Insufficient stock for %.',product.name; end if;
+    if p_currency='USD' then
+      line_price:=product.price;
+    else
+      line_price:=product.price_lbp;
+      if line_price is null then raise exception 'Set an LB price for % before charging in LB.',product.name; end if;
+    end if;
     if product.stock_tracked then
       update public.products set stock=stock-item.quantity,updated_at=now() where id=product.id and organization_id=target_org;
     end if;
     insert into public.order_items(organization_id,order_id,product_id,product_name,quantity,price)
-    values(target_org,order_id,product.id,product.name,item.quantity,product.price);
-    order_total:=order_total+(product.price*item.quantity);
+    values(target_org,order_id,product.id,product.name,item.quantity,line_price);
+    order_total:=order_total+(line_price*item.quantity);
+    usd_total:=usd_total+(product.price*item.quantity);
+    if product.price_lbp is null then
+      lb_total_available:=false;
+    else
+      lb_total:=lb_total+(product.price_lbp*item.quantity);
+    end if;
+    receipt_items:=receipt_items||jsonb_build_array(jsonb_build_object(
+      'id',product.id,'name',product.name,'quantity',item.quantity,'price',line_price,
+      'priceUsd',product.price,'priceLb',product.price_lbp
+    ));
   end loop;
+  order_total:=round(order_total,case when p_currency='USD' then 2 else 0 end);
+  usd_total:=round(usd_total,2);
+  lb_total:=round(lb_total,0);
   update public.orders set total=order_total,updated_at=now() where id=order_id;
-  return jsonb_build_object('receipt',jsonb_build_object('id',order_id,'total',order_total),'products', '[]'::jsonb,'orders','[]'::jsonb);
+  return jsonb_build_object(
+    'receipt',jsonb_build_object(
+      'id',order_id,
+      'createdAt',order_created_at,
+      'total',order_total,
+      'currency',p_currency,
+      'paymentMethod',p_payment_method,
+      'items',receipt_items,
+      'totals',jsonb_build_object(
+        'USD',case when p_currency='USD' then order_total else usd_total end,
+        'LB',case when p_currency='LB' then order_total when lb_total_available then lb_total else null end
+      )
+    ),
+    'products','[]'::jsonb,'orders','[]'::jsonb
+  );
 end;
 $$;
 

@@ -88,6 +88,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
       return ''
     }
   })
+  const [fullName, setFullName] = useState('')
   const [companyName, setCompanyName] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -102,7 +103,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
         setError('Passwords do not match.')
         return
       }
-      const result = await onRegister({ email, password, accountType, companyName })
+      const result = await onRegister({ email, password, accountType, companyName, fullName })
       if (result) {
         setNotice(accountType === 'worker'
           ? 'Worker account created. A company must invite this email, then the super admin must approve access.'
@@ -133,6 +134,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
           <h2>{signup ? 'Join CashierHub' : 'Sign in to your counter'}</h2>
           <p className="auth-description">{signup ? 'Create a company or worker account using an email address.' : 'Enter your email address and password to continue.'}</p>
           {signup && <label className="field-label">Account type<select value={accountType} onChange={(event) => setAccountType(event.target.value)}><option value="company_admin">Company administrator</option><option value="worker">Worker (free)</option></select></label>}
+          {signup && <label className="field-label">Your name<input value={fullName} onChange={(event) => setFullName(event.target.value)} required maxLength={80} autoComplete="name" placeholder={accountType === 'worker' ? 'Worker full name' : 'Administrator full name'} /></label>}
           {signup && accountType === 'company_admin' && <label className="field-label">Company name<input value={companyName} onChange={(event) => setCompanyName(event.target.value)} required maxLength={80} /></label>}
           <label className="field-label">Email
             <input type="text" autoComplete="email" list="cashierhub-saved-emails" value={email} onChange={(event) => setEmail(event.target.value)} required />
@@ -382,7 +384,7 @@ function App() {
     }
   }
 
-  const handleRegister = async ({ email, password, accountType, companyName }) => {
+  const handleRegister = async ({ email, password, accountType, companyName, fullName }) => {
     setLoginBusy(true)
     setAuthError('')
     try {
@@ -401,7 +403,7 @@ function App() {
           data: {
             account_type: accountType,
             company_name: companyName,
-            username: normalizedEmail,
+            username: String(fullName || '').trim(),
           },
         },
       })

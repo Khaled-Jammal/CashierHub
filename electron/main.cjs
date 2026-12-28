@@ -67,7 +67,7 @@ function createReceiptHtml(receipt, settings, isTest = false) {
   const footerText = (value) => escapeHtml(value.replace(/\{company\}/g, settings.companyName));
   const paymentMethod = receipt.paymentMethod === "Card" ? "Credit" : receipt.paymentMethod;
   const details = [
-    settings.showDate && `<div class="detail"><span>Date</span><strong>${escapeHtml(getReceiptDate(receipt.createdAt))}</strong></div>`,
+    settings.showDate && `<div class="detail"><span>Date</span><strong>${escapeHtml(getReceiptDate(receipt.createdAt || new Date().toISOString()))}</strong></div>`,
     settings.showOrderId && `<div class="detail"><span>Receipt ID</span><strong>#${escapeHtml(receipt.id)}</strong></div>`,
     settings.showCashier && receipt.cashier && `<div class="detail"><span>Cashier</span><strong>${escapeHtml(receipt.cashier)}</strong></div>`,
     settings.showPaymentMethod && `<div class="detail"><span>Payment</span><strong>${escapeHtml(paymentMethod)}</strong></div>`,
@@ -79,8 +79,8 @@ function createReceiptHtml(receipt, settings, isTest = false) {
     </div>
   `).join("") : "";
   const totals = [
-    settings.showTotalLb && `<div class="total"><span>Total in LB</span><strong>${escapeHtml(formatReceiptMoney(receipt.totals?.LB, "LB"))}</strong></div>`,
-    settings.showTotalUsd && `<div class="total"><span>Total in USD</span><strong>${escapeHtml(formatReceiptMoney(receipt.totals?.USD, "USD"))}</strong></div>`,
+    settings.showTotalLb && receipt.totals?.LB != null && `<div class="total"><span>Total in LB</span><strong>${escapeHtml(formatReceiptMoney(receipt.totals.LB, "LB"))}</strong></div>`,
+    settings.showTotalUsd && receipt.totals?.USD != null && `<div class="total"><span>Total in USD</span><strong>${escapeHtml(formatReceiptMoney(receipt.totals.USD, "USD"))}</strong></div>`,
   ].filter(Boolean).join("");
 
   return `<!doctype html>
