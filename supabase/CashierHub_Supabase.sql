@@ -249,6 +249,51 @@ begin
 end;
 $$;
 
+-- Admin review is the activation step for an account. Confirm the Supabase
+-- Auth email at the same time so a newly approved account can sign in.
+create or replace function public.review_account(target_user_id uuid,decision text,starts_at timestamptz default null,ends_at timestamptz default null)
+returns void language plpgsql security definer set search_path=public,auth
+as $$
+declare target_profile public.profiles;
+begin
+  if not public.is_super_admin() then raise exception 'Only the application administrator can review accounts.'; end if;
+  if decision not in ('approved','rejected') then raise exception 'Decision must be approved or rejected.'; end if;
+  select * into target_profile from public.profiles where id=target_user_id and role='company_admin';
+  if target_profile.id is null then raise exception 'Company administrator not found.'; end if;
+  if decision='approved' then
+    if starts_at is null or ends_at is null or ends_at <= starts_at then
+      raise exception 'Choose valid subscription start and end dates.';
+    end if;
+    update auth.users set email_confirmed_at=coalesce(email_confirmed_at,now()) where id=target_user_id;
+    update public.profiles set account_status='approved',updated_at=now() where id=target_user_id;
+    insert into public.subscriptions(organization_id,plan_id,status,starts_at,expires_at)
+    values(target_profile.organization_id,'company_yearly','active',starts_at,ends_at)
+    on conflict(organization_id) do update set status='active',starts_at=excluded.starts_at,expires_at=excluded.expires_at,updated_at=now();
+  else
+    update public.profiles set account_status='rejected',updated_at=now() where id=target_user_id;
+  end if;
+end;
+$$;
+
+create or replace function public.delete_account(target_user_id uuid)
+returns void language plpgsql security definer set search_path=public,auth
+as $$
+declare caller public.profiles; target_profile public.profiles;
+begin
+  select * into caller from public.profiles where id=auth.uid();
+  select * into target_profile from public.profiles where id=target_user_id;
+  if caller.id is null or target_profile.id is null then raise exception 'Account not found.'; end if;
+  if caller.role='super_admin' then
+    if target_user_id=caller.id then raise exception 'The super-admin account cannot delete itself.'; end if;
+  elsif caller.role='company_admin' and target_profile.role='worker' and caller.organization_id=target_profile.organization_id then
+    null;
+  else
+    raise exception 'You do not have permission to delete this account.';
+  end if;
+  delete from auth.users where id=target_user_id;
+end;
+$$;
+
 create or replace function public.checkout_order(p_items jsonb,p_currency text,p_payment_method text)
 returns jsonb language plpgsql security definer set search_path=public
 as $$
@@ -330,6 +375,7 @@ grant usage on schema public to authenticated;
 grant select on public.organizations,public.profiles,public.subscription_plans to authenticated;
 grant select,insert,update,delete on public.categories,public.products,public.orders,public.order_items,public.settings,public.draft_carts,public.user_preferences,public.invitations to authenticated;
 grant execute on function public.invite_worker(text),public.approve_company(uuid,timestamptz,timestamptz),public.checkout_order(jsonb,text,text) to authenticated;
+grant execute on function public.review_account(uuid,text,timestamptz,timestamptz),public.delete_account(uuid) to authenticated;
 
 -- Optional application-admin profile backfill.
 do $$
@@ -337,9 +383,15 @@ declare admin_id uuid;
 begin
   select id into admin_id from auth.users where lower(email) in ('khaledjammal@cashierhub','khaledjammal@cashierhub.com') limit 1;
   if admin_id is not null then
+    update auth.users set email_confirmed_at=coalesce(email_confirmed_at,now()) where id=admin_id;
     insert into public.profiles(id,organization_id,email,username,role,account_status)
     select id,null,email,email,'super_admin','approved' from auth.users where id=admin_id
     on conflict(id) do update set organization_id=null,email=excluded.email,username=excluded.username,role='super_admin',account_status='approved',updated_at=now();
   end if;
 end;
 $$;
+
+-- Backfill Auth confirmation for accounts already approved by the application admin.
+update auth.users u set email_confirmed_at=coalesce(u.email_confirmed_at,now())
+from public.profiles p
+where p.id=u.id and p.account_status='approved';

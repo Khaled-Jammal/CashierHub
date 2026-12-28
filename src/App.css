@@ -54,7 +54,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid color-mix(in srgb
 
 .app-shell {
   display: grid;
-  grid-template-columns: calc(76px * var(--user-toolbar-scale)) minmax(0, 1fr);
+  grid-template-columns: calc(190px * var(--user-toolbar-scale)) minmax(0, 1fr);
   min-width: 320px;
   min-height: 100vh;
   background: var(--page);
@@ -66,7 +66,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid color-mix(in srgb
   top: 0;
   z-index: 4;
   display: flex;
-  width: calc(76px * var(--user-toolbar-scale));
+  width: calc(190px * var(--user-toolbar-scale));
   height: 100vh;
   flex-direction: column;
   align-items: center;
@@ -91,23 +91,24 @@ button:focus-visible, input:focus-visible { outline: 3px solid color-mix(in srgb
 }
 .brand-mark span { color: var(--orange); opacity: 1; }
 
-.side-nav { display: flex; width: 100%; flex-direction: column; gap: calc(7px * var(--user-toolbar-scale)); margin-top: calc(40px * var(--user-toolbar-scale)); padding: 0 11px; }
+.side-nav { display: flex; width: 100%; flex-direction: column; gap: calc(7px * var(--user-toolbar-scale)); margin-top: calc(32px * var(--user-toolbar-scale)); padding: 0 11px; }
 .nav-button {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: calc(52px * var(--user-toolbar-scale));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
   height: calc(48px * var(--user-toolbar-scale));
+  padding: 0 12px;
   border: 0;
   border-radius: 11px;
   background: transparent;
   color: var(--faint);
   transition: background .16s ease, color .16s ease, transform .16s ease;
 }
-.nav-button span { position: absolute; left: calc(58px * var(--user-toolbar-scale)); z-index: 10; display: none; padding: 7px 9px; border-radius: 6px; background: var(--ink); color: var(--surface); font-size: 0.6875rem; white-space: nowrap; }
+.nav-button span { display: block; color: inherit; font-size: 0.8125rem; font-weight: 650; white-space: nowrap; }
 .nav-button svg { width: calc(20px * var(--user-toolbar-scale)); height: calc(20px * var(--user-toolbar-scale)); }
 .nav-button:hover { background: var(--surface-soft); color: var(--ink); transform: translateX(1px); }
-.nav-button:hover span { display: block; }
 .nav-button.active { background: var(--green-soft); color: var(--green); }
 
 .sidebar-user { display: flex; flex-direction: column; align-items: center; gap: 5px; margin-top: auto; color: var(--muted); font-size: 0.5625rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
@@ -438,10 +439,10 @@ td { max-width: 300px; padding: 12px 14px; border-top: 1px solid var(--line); co
   .order-footer { padding-right: 15px; padding-left: 15px; }
 }
 @media (max-width: 930px) {
-  .app-shell { grid-template-columns: calc(64px * var(--user-toolbar-scale)) minmax(0, 1fr); }
-  .sidebar { width: calc(64px * var(--user-toolbar-scale)); }
-  .side-nav { padding-inline: 6px; }
-  .nav-button { width: calc(50px * var(--user-toolbar-scale)); }
+  .app-shell { grid-template-columns: calc(176px * var(--user-toolbar-scale)) minmax(0, 1fr); }
+  .sidebar { width: calc(176px * var(--user-toolbar-scale)); }
+  .side-nav { padding-inline: 8px; }
+  .nav-button { width: 100%; }
   .main-content { padding-left: 20px; }
   .pos-workspace { grid-template-columns: minmax(0, 1fr) 310px; }
   .product-grid { grid-template-columns: repeat(2, minmax(110px, 1fr)); }
@@ -457,6 +458,7 @@ td { max-width: 300px; padding: 12px 14px; border-top: 1px solid var(--line); co
   .sidebar > .brand-mark, .sidebar-user { display: none; }
   .side-nav { width: 100%; flex-direction: row; justify-content: space-around; gap: 2px; margin: 0; padding: 0; }
   .nav-button { width: calc(47px * var(--user-toolbar-scale)); height: calc(44px * var(--user-toolbar-scale)); }
+  .nav-button { justify-content: center; gap: 0; padding: 0; }
   .nav-button span { display: none !important; }
   .main-content, .main-content.pos-content { height: auto; min-height: 100vh; overflow: visible; padding: 15px 13px calc(74px * var(--user-toolbar-scale)); }
   .topbar { align-items: flex-start; gap: 7px; padding-right: 0; flex-wrap: wrap; }

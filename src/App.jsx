@@ -541,7 +541,6 @@ function App() {
   }
 
   const changeSection = (nextSection) => {
-    if (nextSection === 'products' && !canManageProducts) return
     if (nextSection === 'reports' || nextSection === 'products' || nextSection === 'team' || nextSection === 'printer' || nextSection === 'subscription') {
       if (!isAdmin && nextSection !== 'settings') return
     }
@@ -801,7 +800,7 @@ function App() {
     { id: 'orders', label: 'Orders', icon: 'orders' },
     ...(isAdmin ? [
       { id: 'reports', label: 'Reports', icon: 'reports' },
-      ...(canManageProducts ? [{ id: 'products', label: 'Products', icon: 'products' }] : []),
+      { id: 'products', label: 'Products', icon: 'products' },
       { id: 'team', label: 'Users', icon: 'team' },
       ...(user.cloudRole === 'company_admin' ? [{ id: 'subscription', label: 'Subscription', icon: 'settings' }] : []),
       { id: 'printer', label: 'Printer', icon: 'printer' },
@@ -849,7 +848,13 @@ function App() {
         {section === 'pos' && (
           <div className="pos-workspace">
             <section className="menu-area">
-              <div className="section-heading"><div><p className="eyebrow">YOUR MENU</p><h2>Choose items</h2></div><span className="muted-count">{filteredProducts.length} items</span></div>
+              <div className="section-heading">
+                <div><p className="eyebrow">YOUR MENU</p><h2>Choose items</h2></div>
+                <div className="heading-actions">
+                  <span className="muted-count">{filteredProducts.length} items</span>
+                  {isAdmin && canManageProducts && <button className="secondary-button compact-button" onClick={() => setSection('products')}>Manage products</button>}
+                </div>
+              </div>
               <div className="categories">
                 {['All', ...categories].map((item) => <button key={item} className={`category ${category === item ? 'active' : ''}`} onClick={() => setCategory(item)}>{item}{item === 'All' && <span>{products.length}</span>}</button>)}
               </div>
@@ -899,7 +904,9 @@ function App() {
 
         {section === 'orders' && <OrdersView orders={data?.orders || []} archivedOrders={data?.archivedOrders || []} isAdmin={isAdmin} onArchive={archiveOrder} onDeleteArchived={deleteArchivedOrder} />}
         {section === 'reports' && isAdmin && <ReportsView reports={data?.reports} orders={data?.orders || []} profile={user} isCloud={!!user.cloudSession} />}
-        {section === 'products' && isAdmin && canManageProducts && <ProductsView products={products} categories={categoryRecords} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />}
+        {section === 'products' && isAdmin && (canManageProducts
+          ? <ProductsView products={products} categories={categoryRecords} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />
+          : <section className="page-section"><div className="section-heading"><div><p className="eyebrow">MENU MANAGEMENT</p><h2>Products & inventory</h2></div></div><div className="content-card"><h3>Choose a company account to manage products</h3><p className="muted-copy">Products belong to a company. Sign in with that company’s administrator account to add, edit, and remove products.</p></div></section>)}
         {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onDelete={deleteUser} onInvite={inviteWorker} canInvite={user.cloudRole === 'company_admin'} superAdmin={user.cloudRole === 'super_admin'} protectedUserId={user.id} />}
         {section === 'subscription' && user.cloudRole === 'company_admin' && <SubscriptionView />}
         {section === 'settings' && <SettingsView settings={settings} user={user} preferences={accountPreferences} onPreference={changeAccountPreference} onSetting={setPersistedSetting} onPasswordChange={() => setShowPasswordForm(true)} onLogout={logout} onInteract={playInterfaceSound} />}
@@ -1175,7 +1182,7 @@ function TeamView({ users, onReview, onDelete, onInvite, canInvite, superAdmin, 
           )
         })}</div>}
       </div>
-      {superAdmin && <div className="content-card staff-card"><h3>Approved users <span className="soft-count">{active.length}</span></h3>{active.length ? active.map((account) => <div className="staff-row" key={account.id}><div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div><div className="request-person"><strong>{account.username}</strong><span>{account.role === 'admin' ? account.companyName || 'Company administrator' : 'Cashier/worker'}</span></div><span className="status-pill approved-pill">{account.subscriptionEnd ? `${account.subscriptionStart || 'Start'} — ${account.subscriptionEnd}` : 'Active'}</span>{account.role !== 'admin' && <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username)}>Delete</button>}</div>) : <p className="muted-copy">No users approved yet.</p>}</div>}
+      {superAdmin && <div className="content-card staff-card"><h3>Approved users <span className="soft-count">{active.length}</span></h3>{active.length ? active.map((account) => <div className="staff-row" key={account.id}><div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div><div className="request-person"><strong>{account.username}</strong><span>{account.role === 'admin' ? account.companyName || 'Company administrator' : 'Cashier/worker'}</span></div><span className="status-pill approved-pill">{account.subscriptionEnd ? `${account.subscriptionStart || 'Start'} — ${account.subscriptionEnd}` : 'Active'}</span>{account.id !== protectedUserId && account.role !== 'super_admin' && <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username, account.role)}>Delete</button>}</div>) : <p className="muted-copy">No users approved yet.</p>}</div>}
       <div className="content-card staff-card">
         <h3>{superAdmin ? 'All users' : 'Invited users'} <span className="soft-count">{(superAdmin ? users.filter((account) => account.id !== protectedUserId) : users.filter((account) => account.role === 'cashier')).length}</span></h3>
         {(superAdmin ? users.filter((account) => account.id !== protectedUserId) : users.filter((account) => account.role === 'cashier')).map((account) => (
