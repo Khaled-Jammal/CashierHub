@@ -1257,7 +1257,7 @@ function SubscriptionView({ subscription }) {
         <h3>Subscription status: {status}</h3>
         {subscription?.starts_at && <p><strong>Started:</strong> {formatAccountDate(subscription.starts_at, 'UTC')}</p>}
         {expiresAt && <p><strong>Access until:</strong> {formatAccountDate(expiresAt, 'UTC')}</p>}
-        {!expiresAt && <p>Your paid subscription period will appear here after the super admin accepts your account.</p>}
+        {!expiresAt && <p>Your paid subscription period will appear here after the Admin accepts your account.</p>}
         <h3>Fast. Simple. Ready for the counter.</h3>
         <ul>
           <li>Fast cashier workflow</li>
@@ -1266,7 +1266,7 @@ function SubscriptionView({ subscription }) {
           <li>Free worker accounts invited to your company</li>
         </ul>
         <p><strong>Subscription activation:</strong> contact Khaled Jammal.</p>
-        <p>Email: <a href="mailto:khaledjammal@cashierhub.com">khaledjammal@cashierhub.com</a></p>
+        <p>Email: <a href="mailto:khaledjammal2020@gmail.com">khaledjammal2020@gmail.com</a></p>
         <p>Phone: <a href="tel:+96170975519">+961 70 975 519</a></p>
       </div>
     </section>
