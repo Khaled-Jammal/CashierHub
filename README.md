@@ -52,9 +52,10 @@ The project contains:
 - `supabase/004_cashierhub_online_data.sql`, the online data permissions and storage patch to run after 003.
 - `supabase/006_temporary_password_reset.sql`, the password reset completion RPC.
 - `supabase/007_preserve_orders_on_account_delete.sql`, which keeps old orders when an account is deleted.
+- `supabase/008_preserve_invitations_on_account_delete.sql`, which keeps invitation records when their inviter is deleted.
 - `supabase/config.toml` for the Supabase CLI.
 - `.env.example` and a local ignored `.env.local` for the public project URL/publishable key.
 - `src/supabaseClient.js`, initialized by `src/main.jsx`.
 
 Run these files in Supabase Dashboard → SQL Editor in order: `CashierHub_Supabase.sql`, `003_cashierhub_account_deletion_and_checkout.sql`, then `004_cashierhub_online_data.sql`. If the initial schema is already installed, run 003 and 004; both patches use `create or replace` for their functions.
-For an existing project with the earlier schema patches installed, run `006_temporary_password_reset.sql` and `007_preserve_orders_on_account_delete.sql`. For a new project, run the initial schema followed by patches 003, 004, 006, and 007. Patch 005 is a destructive account reset and is not part of setup. For each computer, install the current CashierHub build and configure the same Supabase URL and publishable key. Each user signs in with their Supabase Auth email and password.
+For an existing project with the earlier schema patches installed, run migrations 006, 007, and 008. For a new project, run the initial schema followed by patches 003, 004, 006, 007, and 008. Patch 005 is a destructive account reset and is not part of setup. For each computer, install the current CashierHub build and configure the same Supabase URL and publishable key. Each user signs in with their Supabase Auth email and password.
