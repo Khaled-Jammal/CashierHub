@@ -184,10 +184,12 @@ function App() {
 
   const isAdmin = user?.role === 'admin'
   const canManageProducts = !user?.cloudSession || user?.cloudRole === 'company_admin'
-  const products = data?.products || EMPTY_PRODUCTS
+  // Treat persisted/cloud payloads as untrusted at the UI boundary. A stale or
+  // malformed record must not take down the Products screen during rendering.
+  const products = Array.isArray(data?.products) ? data.products : EMPTY_PRODUCTS
   const settings = data?.settings || { theme: 'light', sound: true }
-  const categories = data?.categories || EMPTY_CATEGORIES
-  const categoryRecords = data?.categoryRecords || EMPTY_CATEGORY_RECORDS
+  const categories = Array.isArray(data?.categories) ? data.categories : EMPTY_CATEGORIES
+  const categoryRecords = Array.isArray(data?.categoryRecords) ? data.categoryRecords : EMPTY_CATEGORY_RECORDS
 
   const refreshPrinters = useCallback(async () => {
     setPrintersBusy(true)
@@ -953,8 +955,12 @@ function ReportsView({ reports, orders, profile, isCloud }) {
 
   useEffect(() => {
     let active = true
-    (isCloud ? getCloudReports(profile, selectedDate, period) : api.getReports({ date: selectedDate, period }))
-      .then((result) => {
+    // Start the request as a separate statement. A leading `(` after
+    // `let active = true` gets parsed as a call on the boolean value.
+    const reportRequest = isCloud
+      ? getCloudReports(profile, selectedDate, period)
+      : api.getReports({ date: selectedDate, period })
+    reportRequest.then((result) => {
         if (!active) return
         setReportData(result)
         setReportError('')
@@ -1067,17 +1073,19 @@ function SalesChart({ points, currency, period }) {
 }
 
 function ProductsView({ products, categories, onAdd, onEdit, onDelete, onAddCategory, onEditCategory, onDeleteCategory }) {
+  const productRows = Array.isArray(products) ? products : []
+  const categoryRows = Array.isArray(categories) ? categories.filter((record) => record && typeof record.name === 'string') : []
   return (
     <section className="page-section">
       <div className="section-heading"><div><p className="eyebrow">MENU MANAGEMENT</p><h2>Products & inventory</h2></div><div className="heading-actions"><button className="secondary-button compact-button" onClick={onAddCategory}><Icon name="plus" size={16} /> Add section</button><button className="primary-button compact-button" onClick={onAdd}><Icon name="plus" size={17} /> Add product</button></div></div>
       <div className="table-card">
-        {products.length === 0 ? <div className="empty-state"><h3>Your menu is empty</h3><p>Add products to start taking orders.</p><button className="primary-button compact-button" onClick={onAdd}>Add first product</button></div> : <div className="table-scroll"><table><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>USD PRICE</th><th>LB PRICE</th><th>STOCK</th><th className="align-right">ACTIONS</th></tr></thead><tbody>
-          {products.map((product) => <tr key={product.id}><td><div className="product-table-name"><span className="mini-product-image">{product.imageUrl ? <img src={product.imageUrl} alt="" style={{ objectFit: product.imageFit || 'cover' }} /> : product.category?.slice(0, 1) || 'P'}</span><strong>{product.name}</strong></div></td><td>{product.category || 'Uncategorized'}</td><td>{formatMoney(product.priceUsd, 'USD')}</td><td>{formatMoney(product.priceLb, 'LB')}</td><td>{product.stockTracked ? <span className={product.stock < 6 ? 'stock-low' : ''}>{product.stock}</span> : <span className="muted-copy">Not tracked</span>}</td><td className="align-right"><button className="table-action" onClick={() => onEdit(product)}>Edit</button><button className="table-action danger-action" onClick={() => onDelete(product)}>Remove</button></td></tr>)}
+        {productRows.length === 0 ? <div className="empty-state"><h3>Your menu is empty</h3><p>Add products to start taking orders.</p><button className="primary-button compact-button" onClick={onAdd}>Add first product</button></div> : <div className="table-scroll"><table><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>USD PRICE</th><th>LB PRICE</th><th>STOCK</th><th className="align-right">ACTIONS</th></tr></thead><tbody>
+          {productRows.map((product) => <tr key={product.id}><td><div className="product-table-name"><span className="mini-product-image">{product.imageUrl ? <img src={product.imageUrl} alt="" style={{ objectFit: product.imageFit || 'cover' }} /> : String(product.category || 'P').slice(0, 1)}</span><strong>{product.name || 'Unnamed product'}</strong></div></td><td>{product.category || 'Uncategorized'}</td><td>{formatMoney(product.priceUsd, 'USD')}</td><td>{formatMoney(product.priceLb, 'LB')}</td><td>{product.stockTracked ? <span className={product.stock < 6 ? 'stock-low' : ''}>{product.stock}</span> : <span className="muted-copy">Not tracked</span>}</td><td className="align-right"><button className="table-action" onClick={() => onEdit(product)}>Edit</button><button className="table-action danger-action" onClick={() => onDelete(product)}>Remove</button></td></tr>)}
         </tbody></table></div>}
       </div>
       <div className="content-card category-management">
-        <div className="subsection-heading"><div><h3>Menu sections</h3><p>Group products into sections such as coffee, candy, or bar.</p></div><span className="soft-count">{categories.length}</span></div>
-        {categories.length === 0 ? <p className="muted-copy">No sections yet. Add one to organize your products.</p> : <div className="category-list">{categories.map((record) => <div className="category-row" key={record.id}><div className="category-symbol">{record.name.slice(0, 1).toUpperCase()}</div><div className="category-row-name"><strong>{record.name}</strong><span>{record.productCount} product{record.productCount === 1 ? '' : 's'}</span></div><button className="table-action" onClick={() => onEditCategory(record)}>Rename</button><button className="table-action danger-action" onClick={() => onDeleteCategory(record)}>Delete</button></div>)}</div>}
+        <div className="subsection-heading"><div><h3>Menu sections</h3><p>Group products into sections such as coffee, candy, or bar.</p></div><span className="soft-count">{categoryRows.length}</span></div>
+        {categoryRows.length === 0 ? <p className="muted-copy">No sections yet. Add one to organize your products.</p> : <div className="category-list">{categoryRows.map((record) => <div className="category-row" key={record.id}><div className="category-symbol">{record.name.slice(0, 1).toUpperCase()}</div><div className="category-row-name"><strong>{record.name}</strong><span>{record.productCount} product{record.productCount === 1 ? '' : 's'}</span></div><button className="table-action" onClick={() => onEditCategory(record)}>Rename</button><button className="table-action danger-action" onClick={() => onDeleteCategory(record)}>Delete</button></div>)}</div>}
       </div>
       <p className="page-footnote">New products are not stock tracked. Existing inventory counts continue to update with sales; changing or removing a product won't alter completed order history.</p>
     </section>

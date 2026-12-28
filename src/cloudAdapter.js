@@ -323,13 +323,24 @@ export async function saveCloudProduct(profile, product) {
   }
   let categoryId = product.categoryId || null
   if (!categoryId && product.category) {
-    const { data: category } = await supabase
+    const categoryName = String(product.category).trim()
+    const { data: category, error: categoryError } = await supabase
       .from('categories')
       .select('id')
       .eq('organization_id', organizationId)
-      .eq('name', product.category)
+      .eq('name', categoryName)
       .maybeSingle()
+    if (categoryError) throw categoryError
     categoryId = category?.id || null
+    if (!categoryId) {
+      const { data: createdCategory, error: createCategoryError } = await supabase
+        .from('categories')
+        .insert({ organization_id: organizationId, name: categoryName })
+        .select('id')
+        .single()
+      if (createCategoryError) throw createCategoryError
+      categoryId = createdCategory.id
+    }
   }
   let imagePath = product.imageUrl || null
   if (typeof imagePath === 'string' && imagePath.startsWith('data:')) {
@@ -351,7 +362,7 @@ export async function saveCloudProduct(profile, product) {
     name: product.name,
     price: product.priceUsd,
     price_lbp: product.priceLb,
-    stock: product.stock,
+    stock: product.stock == null ? 0 : Number(product.stock),
     stock_tracked: product.stockTracked,
     category_id: categoryId,
     image_path: imagePath,
