@@ -584,9 +584,11 @@ function createStore(db) {
 
   function deleteUser(id) {
     if (!Number.isInteger(id)) throw new Error("Invalid user.");
-    const user = db.prepare("SELECT role FROM users WHERE id = ?").get(id);
+    const user = db.prepare("SELECT username FROM users WHERE id = ?").get(id);
     if (!user) throw new Error("User was not found.");
-    if (user.role === "admin") throw new Error("The application administrator cannot be deleted.");
+    if (String(user.username).trim().toLowerCase() === "khaledjammal@cashierhub") {
+      throw new Error("The super admin account cannot delete itself.");
+    }
     db.prepare("UPDATE orders SET user_id = NULL WHERE user_id = ?").run(id);
     db.prepare("DELETE FROM draft_carts WHERE user_id = ?").run(id);
     db.prepare("DELETE FROM user_preferences WHERE user_id = ?").run(id);

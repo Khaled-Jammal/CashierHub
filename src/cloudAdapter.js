@@ -204,6 +204,11 @@ export async function checkoutCloud(profile, items, currency, paymentMethod) {
   return data
 }
 
+export async function deleteCloudAccount(userId) {
+  const { error } = await supabase.rpc('delete_account', { target_user_id: userId })
+  if (error) throw error
+}
+
 export async function saveCloudProduct(profile, product) {
   let categoryId = product.categoryId || null
   if (!categoryId && product.category) {

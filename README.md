@@ -31,10 +31,10 @@ npm run dist
 
 The SQLite database and product images are stored in Electron's per-user application data folder, not in the project directory.
 
-## Supabase cloud migration
+## Supabase cloud database
 
-The proposed PostgreSQL/Supabase schema is in [supabase/migrations/001_cashierhub_cloud.sql](supabase/migrations/001_cashierhub_cloud.sql).
-It includes organizations, users/profiles, account requests, categories, products, orders, order items, settings, drafts, preferences, audit logs, row-level security, and realtime publication.
+The initial PostgreSQL/Supabase schema is in [supabase/CashierHub_Supabase.sql](supabase/CashierHub_Supabase.sql).
+The follow-up patch [supabase/003_cashierhub_account_deletion_and_checkout.sql](supabase/003_cashierhub_account_deletion_and_checkout.sql) adds authorized account deletion and currency-aware checkout.
 
 Important:
 - Supabase uses PostgreSQL; the desktop application's SQLite remains local/offline until an explicit sync layer is added.
@@ -44,11 +44,10 @@ Important:
 
 ## Local Supabase setup
 
-The project now contains:
-- `supabase/CashierHub_Supabase.sql`, one copy-paste SQL file for the Supabase SQL Editor.
+The project contains:
+- `supabase/CashierHub_Supabase.sql`, the initial copy-paste schema for the Supabase SQL Editor.
+- `supabase/003_cashierhub_account_deletion_and_checkout.sql`, a follow-up SQL patch to run after the initial schema.
 - `supabase/config.toml` for the Supabase CLI.
-- `supabase/migrations/001_cashierhub_cloud.sql` for the CashierHub tables and RLS.
-- `supabase/migrations/002_cashierhub_auth.sql` for automatic profile/organization creation and realtime.
 - `.env.example` and a local ignored `.env.local` for the public project URL/publishable key.
 - `src/supabaseClient.js`, initialized by `src/main.jsx`.
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { searchProducts } from './productSearch.js'
 import { supabase, toSupabaseAuthIdentifier } from './supabaseClient.js'
-import { getProfile, loadCloudData, checkoutCloud, saveCloudProduct, deleteCloudProduct, saveCloudCategory, deleteCloudCategory, setCloudSetting, setCloudPreference } from './cloudAdapter.js'
+import { getProfile, loadCloudData, checkoutCloud, deleteCloudAccount, saveCloudProduct, deleteCloudProduct, saveCloudCategory, deleteCloudCategory, setCloudSetting, setCloudPreference } from './cloudAdapter.js'
 import './App.css'
 
 const api = window.electronAPI
@@ -648,6 +648,16 @@ function App() {
   const deleteArchivedOrder = async (order) => {
     if (!window.confirm(`Permanently delete archived order #${order.id}? This cannot be undone.`)) return
     try {
+      if (user.cloudSession) {
+        const { error: deleteError } = await supabase.from('orders').delete()
+          .eq('id', order.id)
+          .eq('organization_id', user.organizationId)
+          .eq('archived', true)
+        if (deleteError) throw deleteError
+        await refreshData(await getProfile(user.id))
+        showToast(`Archived order #${order.id} permanently deleted.`)
+        return
+      }
       const result = await api.deleteArchivedOrder(order.id)
       setData((current) => ({ ...current, ...result }))
       showToast(`Archived order #${order.id} permanently deleted.`)
@@ -658,6 +668,18 @@ function App() {
 
   const reviewCashier = async (id, decision, subscriptionStart, subscriptionEnd) => {
     try {
+      if (user.cloudSession) {
+        const { error: reviewError } = await supabase.rpc('review_account', {
+          target_user_id: id,
+          decision,
+          starts_at: subscriptionStart || null,
+          ends_at: subscriptionEnd || null,
+        })
+        if (reviewError) throw reviewError
+        await refreshData(await getProfile(user.id))
+        showToast(decision === 'approved' ? 'Account approved.' : 'Account rejected.')
+        return
+      }
       const users = await api.reviewCashier({ id, decision, subscriptionStart, subscriptionEnd })
       setData((current) => ({ ...current, users }))
       showToast(decision === 'approved' ? 'Cashier account approved.' : 'Cashier account rejected.')
@@ -666,11 +688,19 @@ function App() {
     }
   }
 
-  const deleteUser = async (id, username) => {
-    if (!window.confirm(`Delete user "${username}"? This cannot be undone.`)) return
+  const deleteUser = async (id, username, role) => {
+    const companyWarning = user.cloudSession && user.cloudRole === 'super_admin' && role === 'admin'
+      ? ' This also deletes the company, its workers, and its cloud data.'
+      : ''
+    if (!window.confirm(`Delete user "${username}"?${companyWarning} This cannot be undone.`)) return
     try {
-      const users = await api.deleteUser(id)
-      setData((current) => ({ ...current, users }))
+      if (user.cloudSession) {
+        await deleteCloudAccount(id)
+        await refreshData(await getProfile(user.id))
+      } else {
+        const users = await api.deleteUser(id)
+        setData((current) => ({ ...current, users }))
+      }
       showToast(`User "${username}" deleted.`)
     } catch (deleteError) {
       setError(deleteError.message || 'Could not delete user.')
@@ -696,7 +726,12 @@ function App() {
       return
     }
     try {
-      await api.changePassword({ currentPassword, newPassword })
+      if (user.cloudSession) {
+        const { error: passwordError } = await supabase.auth.updateUser({ password: newPassword })
+        if (passwordError) throw passwordError
+      } else {
+        await api.changePassword({ currentPassword, newPassword })
+      }
       setUser((current) => ({ ...current, mustChangePassword: false }))
       setForcedPasswordChange(false)
       setShowPasswordForm(false)
@@ -842,7 +877,7 @@ function App() {
         {section === 'orders' && <OrdersView orders={data?.orders || []} archivedOrders={data?.archivedOrders || []} isAdmin={isAdmin} onArchive={archiveOrder} onDeleteArchived={deleteArchivedOrder} />}
         {section === 'reports' && isAdmin && <ReportsView reports={data?.reports} orders={data?.orders || []} />}
         {section === 'products' && isAdmin && <ProductsView products={products} categories={categoryRecords} onAdd={() => { setEditingProduct(null); setShowProductForm(true) }} onEdit={(product) => { setEditingProduct(product); setShowProductForm(true) }} onDelete={removeProduct} onAddCategory={() => { setEditingCategory(null); setShowCategoryForm(true) }} onEditCategory={(record) => { setEditingCategory(record); setShowCategoryForm(true) }} onDeleteCategory={removeCategory} />}
-        {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onDelete={deleteUser} onInvite={inviteWorker} canInvite={user.cloudRole === 'company_admin'} superAdmin={user.cloudRole === 'super_admin'} />}
+        {section === 'team' && isAdmin && <TeamView users={data?.users || []} onReview={reviewCashier} onDelete={deleteUser} onInvite={inviteWorker} canInvite={user.cloudRole === 'company_admin'} superAdmin={user.cloudRole === 'super_admin'} protectedUserId={user.id} />}
         {section === 'subscription' && user.cloudRole === 'company_admin' && <SubscriptionView />}
         {section === 'settings' && <SettingsView settings={settings} user={user} preferences={accountPreferences} onPreference={changeAccountPreference} onSetting={setPersistedSetting} onPasswordChange={() => setShowPasswordForm(true)} onLogout={logout} onInteract={playInterfaceSound} />}
         {section === 'printer' && isAdmin && <PrinterView settings={settings.printer || DEFAULT_PRINTER_SETTINGS} printers={printers} printersBusy={printersBusy} printersError={printersError} onRefresh={refreshPrinters} onSave={savePrinterSettings} />}
@@ -1051,7 +1086,7 @@ function SubscriptionView() {
   )
 }
 
-function TeamView({ users, onReview, onDelete, onInvite, canInvite, superAdmin }) {
+function TeamView({ users, onReview, onDelete, onInvite, canInvite, superAdmin, protectedUserId }) {
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteError, setInviteError] = useState('')
   const [approvalDates, setApprovalDates] = useState({})
@@ -1113,8 +1148,8 @@ function TeamView({ users, onReview, onDelete, onInvite, canInvite, superAdmin }
       </div>
       {superAdmin && <div className="content-card staff-card"><h3>Approved users <span className="soft-count">{active.length}</span></h3>{active.length ? active.map((account) => <div className="staff-row" key={account.id}><div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div><div className="request-person"><strong>{account.username}</strong><span>{account.role === 'admin' ? account.companyName || 'Company administrator' : 'Cashier/worker'}</span></div><span className="status-pill approved-pill">{account.subscriptionEnd ? `${account.subscriptionStart || 'Start'} — ${account.subscriptionEnd}` : 'Active'}</span>{account.role !== 'admin' && <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username)}>Delete</button>}</div>) : <p className="muted-copy">No users approved yet.</p>}</div>}
       <div className="content-card staff-card">
-        <h3>{superAdmin ? 'All users' : 'Invited users'} <span className="soft-count">{(superAdmin ? users.filter((account) => account.username?.toLowerCase() !== 'khaledjammal') : users.filter((account) => account.role === 'cashier')).length}</span></h3>
-        {(superAdmin ? users.filter((account) => account.username?.toLowerCase() !== 'khaledjammal') : users.filter((account) => account.role === 'cashier')).map((account) => (
+        <h3>{superAdmin ? 'All users' : 'Invited users'} <span className="soft-count">{(superAdmin ? users.filter((account) => account.id !== protectedUserId) : users.filter((account) => account.role === 'cashier')).length}</span></h3>
+        {(superAdmin ? users.filter((account) => account.id !== protectedUserId) : users.filter((account) => account.role === 'cashier')).map((account) => (
           <div className="staff-row" key={`all-${account.id}`}>
             <div className="request-avatar">{account.username.slice(0, 1).toUpperCase()}</div>
             <div className="request-person">
@@ -1122,7 +1157,7 @@ function TeamView({ users, onReview, onDelete, onInvite, canInvite, superAdmin }
               <span>{account.role === 'admin' ? `Company administrator${account.companyName ? ` · ${account.companyName}` : ''}` : 'Cashier/worker'}</span>
             </div>
             <span className="status-pill">{account.status}</span>
-            <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username)}>Delete</button>
+            <button className="table-action danger-action" onClick={() => onDelete(account.id, account.username, account.role)}>Delete</button>
           </div>
         ))}
       </div>
