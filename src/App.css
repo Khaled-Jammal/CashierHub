@@ -124,6 +124,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid color-mix(in srgb
 .topbar h1, .section-heading h2, .order-header h2 { margin: 0; color: var(--ink); letter-spacing: -.035em; }
 .topbar h1 { font-size: 1.5rem; font-weight: 750; }
 .top-actions { display: flex; align-items: center; gap: 9px; }
+.app-action-button { white-space: nowrap; }
 .search-box { display: flex; width: min(250px, 26vw); height: 40px; align-items: center; gap: 9px; padding: 0 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--faint); }
 .search-box input { width: 100%; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 0.75rem; }
 .search-box input::placeholder { color: var(--faint); }

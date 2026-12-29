@@ -191,6 +191,9 @@ function App() {
   const [forcedPasswordChange, setForcedPasswordChange] = useState(false)
   const [passwordRecovery, setPasswordRecovery] = useState(false)
   const [renewalRequired, setRenewalRequired] = useState(false)
+  const [updateStatus, setUpdateStatus] = useState({ state: 'idle' })
+  const [updatePromptOpen, setUpdatePromptOpen] = useState(false)
+  const [updateCheckBusy, setUpdateCheckBusy] = useState(false)
   const [showProductForm, setShowProductForm] = useState(false)
   const [editingProduct, setEditingProduct] = useState(null)
   const [showCategoryForm, setShowCategoryForm] = useState(false)
@@ -200,6 +203,42 @@ function App() {
   const [accountPreferences, setAccountPreferences] = useState(DEFAULT_ACCOUNT_PREFERENCES)
   const [todayLabel] = useState(() => new Intl.DateTimeFormat('en', { weekday: 'long', month: 'short', day: 'numeric' }).format(new Date()))
   const audioContext = useRef(null)
+
+  useEffect(() => {
+    if (!api?.onUpdateStatus) return undefined
+    return api.onUpdateStatus((status) => {
+      setUpdateStatus(status)
+      if (status.state === 'available' || status.state === 'downloading' || status.state === 'downloaded') {
+        setUpdatePromptOpen(true)
+      }
+    })
+  }, [])
+
+  const checkForUpdate = async () => {
+    if (!api?.checkForUpdates) {
+      setToast('Updates are available in the installed desktop app.')
+      return
+    }
+    setUpdateCheckBusy(true)
+    try {
+      const result = await api.checkForUpdates()
+      setUpdateStatus(result)
+      if (result.state === 'latest') {
+        setToast('The application is on the latest version. There is no update yet.')
+      } else if (result.state === 'available' || result.state === 'downloading' || result.state === 'downloaded') {
+        setUpdatePromptOpen(true)
+      } else if (result.state === 'error') {
+        setToast(result.message || 'Could not check for updates.')
+      }
+    } finally {
+      setUpdateCheckBusy(false)
+    }
+  }
+
+  const installUpdate = async () => {
+    const result = await api.installUpdate()
+    if (!result?.ok) setToast(result?.message || 'The update is still downloading. Please try again shortly.')
+  }
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
@@ -977,6 +1016,8 @@ function App() {
           </div>
           <div className="top-actions">
             {section === 'pos' && <label className="search-box"><Icon name="search" size={18} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search products (typos OK)" /></label>}
+            <button className="secondary-button compact-button app-action-button" onClick={() => window.location.reload()}>Refresh page</button>
+            <button className="secondary-button compact-button app-action-button" onClick={checkForUpdate} disabled={updateCheckBusy}>{updateCheckBusy ? 'Checking…' : 'Check for update'}</button>
             <div className="currency-switch" aria-label="Display currency">
               {['USD', 'LB'].map((choice) => <button key={choice} className={currency === choice ? 'selected' : ''} onClick={() => setPersistedSetting('currency', choice)}>{choice}</button>)}
             </div>
@@ -985,6 +1026,8 @@ function App() {
             </button>
           </div>
         </header>
+
+        {updatePromptOpen && <div className="modal-backdrop update-backdrop" role="presentation"><section className="modal-card update-card" role="dialog" aria-modal="true" aria-labelledby="update-title"><div className="modal-heading"><div><p className="eyebrow">CASHIERHUB UPDATE</p><h2 id="update-title">A new version is available</h2></div><button className="icon-button" onClick={() => setUpdatePromptOpen(false)} aria-label="Close update notice"><Icon name="close" size={18} /></button></div><p className="update-copy">{updateStatus.state === 'downloaded' ? `Version ${updateStatus.version || ''} is ready to install. CashierHub will restart to apply the update.` : updateStatus.state === 'downloading' ? `Version ${updateStatus.version || ''} is downloading (${updateStatus.percent || 0}%). You can keep using CashierHub.` : `Version ${updateStatus.version || ''} is available and is downloading in the background.`}</p><div className="pending-actions"><button className="secondary-button" onClick={() => setUpdatePromptOpen(false)}>Later</button><button className="primary-button" onClick={installUpdate} disabled={updateStatus.state !== 'downloaded'}>{updateStatus.state === 'downloaded' ? 'Restart and update' : 'Downloading update…'}</button></div></section></div>}
 
         {error && <div className="inline-alert error page-alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><Icon name="close" size={16} /></button></div>}
 

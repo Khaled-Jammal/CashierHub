@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog, ipcMain, protocol } = require("electron");
+const { autoUpdater } = require("electron-updater");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -12,6 +13,46 @@ let database;
 let store;
 const sessions = new Map();
 let sessionFilePath;
+let mainWindow;
+let updateDownloaded = false;
+let downloadedVersion;
+
+function sendUpdateStatus(status) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("app:updateStatus", status);
+  }
+}
+
+function configureAutoUpdates() {
+  if (!app.isPackaged) return;
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.on("checking-for-update", () => sendUpdateStatus({ state: "checking" }));
+  autoUpdater.on("update-available", (info) => {
+    sendUpdateStatus({ state: "available", version: info.version });
+  });
+  autoUpdater.on("update-not-available", (info) => {
+    sendUpdateStatus({ state: "latest", version: info.version });
+  });
+  autoUpdater.on("download-progress", (progress) => {
+    sendUpdateStatus({ state: "downloading", percent: Math.round(progress.percent) });
+  });
+  autoUpdater.on("update-downloaded", (info) => {
+    updateDownloaded = true;
+    downloadedVersion = info.version;
+    sendUpdateStatus({ state: "downloaded", version: info.version });
+  });
+  autoUpdater.on("error", (error) => {
+    sendUpdateStatus({ state: "error", message: error.message || "Could not check for updates." });
+  });
+
+  const check = () => autoUpdater.checkForUpdates().catch((error) => {
+    sendUpdateStatus({ state: "error", message: error.message || "Could not check for updates." });
+  });
+  setTimeout(check, 12_000);
+  setInterval(check, 5 * 60 * 1000);
+}
 
 function readPersistedSession() {
   if (!sessionFilePath) return null;
@@ -166,6 +207,23 @@ function requireAdmin(event) {
 }
 
 function registerHandlers() {
+  ipcMain.handle("app:checkForUpdates", async () => {
+    if (!app.isPackaged) return { state: "latest", version: app.getVersion(), message: "The development build is running." };
+    if (updateDownloaded) return { state: "downloaded", version: downloadedVersion };
+    try {
+      const result = await autoUpdater.checkForUpdates();
+      if (updateDownloaded) return { state: "downloaded", version: downloadedVersion };
+      if (result?.isUpdateAvailable) return { state: "available", version: result.updateInfo.version };
+      return { state: "latest", version: app.getVersion() };
+    } catch (error) {
+      return { state: "error", message: error.message || "Could not check for updates." };
+    }
+  });
+  ipcMain.handle("app:installUpdate", () => {
+    if (!updateDownloaded) return { ok: false, message: "The update is still downloading. Please try again shortly." };
+    autoUpdater.quitAndInstall(false, true);
+    return { ok: true };
+  });
   ipcMain.handle("auth:login", (event, credentials) => {
     const result = store.login(credentials?.username, credentials?.password);
     if (result.ok) {
@@ -391,6 +449,10 @@ function createWindow() {
       nodeIntegration: false,
     },
   });
+  mainWindow = win;
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+  });
 
   if (app.isPackaged) {
     win.loadFile(path.join(__dirname, "../dist/index.html"));
@@ -422,6 +484,7 @@ app.whenReady().then(() => {
   sessionFilePath = path.join(app.getPath("userData"), "session.json");
   registerHandlers();
   createWindow();
+  configureAutoUpdates();
 });
 
 app.on("before-quit", () => {

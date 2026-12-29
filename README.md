@@ -15,6 +15,12 @@ Create a Windows installer with:
 npm run dist
 ```
 
+## Desktop app updates
+
+Packaged desktop apps check the CashierHub GitHub Releases feed on startup and every five minutes. When a release is published, open CashierHub shows an update notice, downloads it in the background, and offers **Restart and update**. Cashiers can also use **Check for update** at any time. **Refresh page** reloads the current app screen.
+
+To make a new desktop version available, increment the `version` in `package.json`, build the installer, and publish the generated release files (`.exe`, `.blockmap`, and `latest.yml`) as a release in `Khaled-Jammal/CashierHub`. The updater needs `latest.yml` and the installer attached to the same release. Development builds do not check the release feed.
+
 ## First use
 
 - Sign in with an approved Supabase Auth account. New company accounts wait for the super admin's approval; workers can register and then be linked by a company invitation.

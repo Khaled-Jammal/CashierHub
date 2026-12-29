@@ -2,6 +2,13 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("electronAPI", {
   isDesktop: true,
+  checkForUpdates: () => ipcRenderer.invoke("app:checkForUpdates"),
+  installUpdate: () => ipcRenderer.invoke("app:installUpdate"),
+  onUpdateStatus: (callback) => {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on("app:updateStatus", listener);
+    return () => ipcRenderer.removeListener("app:updateStatus", listener);
+  },
   login: (credentials) => ipcRenderer.invoke("auth:login", credentials),
   restoreSession: () => ipcRenderer.invoke("auth:restoreSession"),
   registerCashier: (data) => ipcRenderer.invoke("auth:registerCashier", data),
