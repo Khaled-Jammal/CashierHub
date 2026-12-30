@@ -26,6 +26,14 @@ const DEFAULT_PRINTER_SETTINGS = {
   showTotalUsd: true,
 }
 
+function Spinner({ label = 'Loading', size = 16 }) {
+  return <span className="loading-indicator" role="status" aria-label={label}><span className="loading-wheel" style={{ width: size, height: size }} aria-hidden="true" />{label && <span className="sr-only">{label}</span>}</span>
+}
+
+function LoadingScreen({ label = 'Loading CashierHub…' }) {
+  return <main className="desktop-required loading-screen"><div className="brand-mark">C<span>H</span></div><Spinner label={label} size={30} /><p>{label}</p></main>
+}
+
 function Icon({ name, size = 20 }) {
   const paths = {
     pos: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
@@ -158,7 +166,7 @@ function LoginScreen({ onLogin, onRegister, busy, error, setError }) {
           {signup && <label className="field-label">Confirm password<input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required minLength={8} /></label>}
           {error && <div className="inline-alert error">{error}</div>}
           {notice && <div className="inline-alert success">{notice}</div>}
-          <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}<span>→</span></button>
+          <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy && <Spinner label="Please wait" />}<span>{busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}</span><span>→</span></button>
           <button className="text-button auth-switch" type="button" onClick={() => { setSignup(!signup); setError(''); setNotice('') }}>
             {signup ? 'Back to sign in' : 'Create a company or worker account'}
           </button>
@@ -185,6 +193,7 @@ function App() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
+  const [authReady, setAuthReady] = useState(false)
   const [authError, setAuthError] = useState('')
   const [dataReady, setDataReady] = useState(false)
   const [selectedOrganizationId, setSelectedOrganizationId] = useState('')
@@ -194,6 +203,8 @@ function App() {
   const [updateStatus, setUpdateStatus] = useState({ state: 'idle' })
   const [updatePromptOpen, setUpdatePromptOpen] = useState(false)
   const [updateCheckBusy, setUpdateCheckBusy] = useState(false)
+  const [pendingCheckBusy, setPendingCheckBusy] = useState(false)
+  const [refreshBusy, setRefreshBusy] = useState(false)
   const [showProductForm, setShowProductForm] = useState(false)
   const [editingProduct, setEditingProduct] = useState(null)
   const [showCategoryForm, setShowCategoryForm] = useState(false)
@@ -208,6 +219,7 @@ function App() {
     if (!api?.onUpdateStatus) return undefined
     return api.onUpdateStatus((status) => {
       setUpdateStatus(status)
+      setUpdateCheckBusy(status.state === 'checking')
       if (status.state === 'available' || status.state === 'downloading' || status.state === 'downloaded') {
         setUpdatePromptOpen(true)
       }
@@ -230,6 +242,9 @@ function App() {
       } else if (result.state === 'error') {
         setToast(result.message || 'Could not check for updates.')
       }
+    } catch (checkError) {
+      setUpdateStatus({ state: 'error', message: checkError.message || 'Could not check for updates.' })
+      setToast(checkError.message || 'Could not check for updates.')
     } finally {
       setUpdateCheckBusy(false)
     }
@@ -238,6 +253,11 @@ function App() {
   const installUpdate = async () => {
     const result = await api.installUpdate()
     if (!result?.ok) setToast(result?.message || 'The update is still downloading. Please try again shortly.')
+  }
+
+  const refreshApp = () => {
+    setRefreshBusy(true)
+    requestAnimationFrame(() => window.location.reload())
   }
 
   useEffect(() => {
@@ -254,10 +274,21 @@ function App() {
   // malformed record must not take down the Products screen during rendering.
   const organizations = Array.isArray(data?.organizations) ? data.organizations : EMPTY_PRODUCTS
   const activeOrganizationId = user?.cloudRole === 'super_admin' ? selectedOrganizationId : user?.organizationId
-  const products = (Array.isArray(data?.products) ? data.products : EMPTY_PRODUCTS).filter((product) => !isSuperAdmin || product.organizationId === activeOrganizationId)
+  const products = useMemo(() => {
+    const rows = Array.isArray(data?.products) ? data.products : EMPTY_PRODUCTS
+    return isSuperAdmin ? rows.filter((product) => product.organizationId === activeOrganizationId) : rows
+  }, [activeOrganizationId, data?.products, isSuperAdmin])
   const settings = data?.settings || { theme: 'light', sound: true }
-  const categories = (Array.isArray(data?.categories) ? data.categories : EMPTY_CATEGORIES).filter((name) => !isSuperAdmin || data?.categoryRecords?.some((record) => record.name === name && record.organizationId === activeOrganizationId))
-  const categoryRecords = (Array.isArray(data?.categoryRecords) ? data.categoryRecords : EMPTY_CATEGORY_RECORDS).filter((record) => !isSuperAdmin || record.organizationId === activeOrganizationId)
+  const categoryRecords = useMemo(() => {
+    const rows = Array.isArray(data?.categoryRecords) ? data.categoryRecords : EMPTY_CATEGORY_RECORDS
+    return isSuperAdmin ? rows.filter((record) => record.organizationId === activeOrganizationId) : rows
+  }, [activeOrganizationId, data?.categoryRecords, isSuperAdmin])
+  const categories = useMemo(() => {
+    const rows = Array.isArray(data?.categories) ? data.categories : EMPTY_CATEGORIES
+    if (!isSuperAdmin) return rows
+    const visibleNames = new Set(categoryRecords.map((record) => record.name))
+    return rows.filter((name) => visibleNames.has(name))
+  }, [categoryRecords, data, isSuperAdmin])
 
   const refreshPrinters = useCallback(async () => {
     setPrintersBusy(true)
@@ -346,6 +377,8 @@ function App() {
         })
       } catch {
         // No usable persisted cloud session; the sign-in screen remains available.
+      } finally {
+        if (!cancelled) setAuthReady(true)
       }
     }
     restoreCloudSession()
@@ -918,6 +951,7 @@ function App() {
   }
 
   const checkPendingStatus = async () => {
+    setPendingCheckBusy(true)
     try {
       const profile = await getProfile(user.id)
       if (profile.account_status !== 'approved') {
@@ -948,6 +982,8 @@ function App() {
       if (profile.must_change_password) setForcedPasswordChange(true)
     } catch (checkError) {
       setAuthError(checkError.message || 'Could not check account status.')
+    } finally {
+      setPendingCheckBusy(false)
     }
   }
 
@@ -956,6 +992,8 @@ function App() {
   if (!api?.isDesktop) {
     return <main className="desktop-required"><div className="brand-mark">C<span>H</span></div><h1>Open CashierHub desktop app</h1><p>Sign-in and saved cashier data are available in the Electron app.</p></main>
   }
+
+  if (!authReady) return <LoadingScreen />
 
   if (renewalRequired) {
     return (
@@ -974,8 +1012,10 @@ function App() {
 
   if (user.cloudSession && user.accountStatus === 'pending') {
     const worker = user.cloudRole === 'worker'
-    return <main className="desktop-required pending-access"><div className="brand-mark">C<span>H</span></div><p className="eyebrow">ACCOUNT REQUEST</p><h1>Waiting for approval</h1><p>{worker ? user.organizationId ? 'Your company invitation is recorded. The CashierHub super admin must approve your account before you can use the app.' : 'Your worker account is pending. A company must invite your email, then the CashierHub super admin will approve access.' : 'Your company account is pending super-admin approval. The yearly company plan is $39, and approval activates your subscription.'}</p>{authError && <div className="inline-alert error">{authError}</div>}<div className="pending-actions"><button className="primary-button" onClick={checkPendingStatus}>Check approval status</button><button className="secondary-button" onClick={logout}>Sign out</button></div></main>
+    return <main className="desktop-required pending-access"><div className="brand-mark">C<span>H</span></div><p className="eyebrow">ACCOUNT REQUEST</p><h1>Waiting for approval</h1><p>{worker ? user.organizationId ? 'Your company invitation is recorded. The CashierHub super admin must approve your account before you can use the app.' : 'Your worker account is pending. A company must invite your email, then the super admin will approve access.' : 'Your company account is pending super-admin approval. The yearly company plan is $39, and approval activates your subscription.'}</p>{authError && <div className="inline-alert error">{authError}</div>}<div className="pending-actions"><button className="primary-button" onClick={checkPendingStatus} disabled={pendingCheckBusy}>{pendingCheckBusy && <Spinner label="Checking approval status" />}<span>{pendingCheckBusy ? 'Checking…' : 'Check approval status'}</span></button><button className="secondary-button" onClick={logout}>Sign out</button></div></main>
   }
+
+  if (!dataReady) return <LoadingScreen label="Loading your CashierHub data…" />
 
   const navItems = [
     { id: 'pos', label: 'Point of sale', icon: 'pos' },
@@ -1016,8 +1056,8 @@ function App() {
           </div>
           <div className="top-actions">
             {section === 'pos' && <label className="search-box"><Icon name="search" size={18} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search products (typos OK)" /></label>}
-            <button className="secondary-button compact-button app-action-button" onClick={() => window.location.reload()}>Refresh page</button>
-            <button className="secondary-button compact-button app-action-button" onClick={checkForUpdate} disabled={updateCheckBusy}>{updateCheckBusy ? 'Checking…' : 'Check for update'}</button>
+            <button className="secondary-button compact-button app-action-button" onClick={refreshApp} disabled={refreshBusy}>{refreshBusy && <Spinner label="Refreshing CashierHub" />}<span>{refreshBusy ? 'Refreshing…' : 'Refresh page'}</span></button>
+            <button className="secondary-button compact-button app-action-button" onClick={checkForUpdate} disabled={updateCheckBusy}>{updateCheckBusy && <Spinner label="Checking for updates" />}<span>{updateCheckBusy ? 'Checking…' : 'Check for update'}</span></button>
             <div className="currency-switch" aria-label="Display currency">
               {['USD', 'LB'].map((choice) => <button key={choice} className={currency === choice ? 'selected' : ''} onClick={() => setPersistedSetting('currency', choice)}>{choice}</button>)}
             </div>
@@ -1027,7 +1067,7 @@ function App() {
           </div>
         </header>
 
-        {updatePromptOpen && <div className="modal-backdrop update-backdrop" role="presentation"><section className="modal-card update-card" role="dialog" aria-modal="true" aria-labelledby="update-title"><div className="modal-heading"><div><p className="eyebrow">CASHIERHUB UPDATE</p><h2 id="update-title">A new version is available</h2></div><button className="icon-button" onClick={() => setUpdatePromptOpen(false)} aria-label="Close update notice"><Icon name="close" size={18} /></button></div><p className="update-copy">{updateStatus.state === 'downloaded' ? `Version ${updateStatus.version || ''} is ready to install. CashierHub will restart to apply the update.` : updateStatus.state === 'downloading' ? `Version ${updateStatus.version || ''} is downloading (${updateStatus.percent || 0}%). You can keep using CashierHub.` : `Version ${updateStatus.version || ''} is available and is downloading in the background.`}</p><div className="pending-actions"><button className="secondary-button" onClick={() => setUpdatePromptOpen(false)}>Later</button><button className="primary-button" onClick={installUpdate} disabled={updateStatus.state !== 'downloaded'}>{updateStatus.state === 'downloaded' ? 'Restart and update' : 'Downloading update…'}</button></div></section></div>}
+        {updatePromptOpen && <div className="modal-backdrop update-backdrop" role="presentation"><section className="modal-card update-card" role="dialog" aria-modal="true" aria-labelledby="update-title"><div className="modal-heading"><div><p className="eyebrow">CASHIERHUB UPDATE</p><h2 id="update-title">A new version is available</h2></div><button className="icon-button" onClick={() => setUpdatePromptOpen(false)} aria-label="Close update notice"><Icon name="close" size={18} /></button></div><p className="update-copy">{updateStatus.state === 'downloaded' ? `Version ${updateStatus.version || ''} is ready to install. CashierHub will restart to apply the update.` : updateStatus.state === 'downloading' ? `Version ${updateStatus.version || ''} is downloading (${updateStatus.percent || 0}%). You can keep using CashierHub.` : `Version ${updateStatus.version || ''} is available and is downloading in the background.`}</p>{updateStatus.state !== 'downloaded' && <Spinner label="Downloading update" size={22} />}<div className="pending-actions"><button className="secondary-button" onClick={() => setUpdatePromptOpen(false)}>Later</button><button className="primary-button" onClick={installUpdate} disabled={updateStatus.state !== 'downloaded'}>{updateStatus.state === 'downloaded' ? 'Restart and update' : <><Spinner label="Downloading update" />Downloading update…</>}</button></div></section></div>}
 
         {error && <div className="inline-alert error page-alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><Icon name="close" size={16} /></button></div>}
 
@@ -1052,7 +1092,7 @@ function App() {
                     <button className="product-card" key={product.id} onClick={() => addToCart(product)} disabled={(product.stockTracked && product.stock < 1) || price == null} title={price == null ? `Set the ${currency} price in Products` : ''}>
                       {count > 0 && <span className="product-quantity">{count}</span>}
                       <div className="product-art" style={{ backgroundColor: product.imageUrl ? 'var(--surface-alt)' : 'var(--surface-soft)' }}>
-                        {product.imageUrl ? <img src={product.imageUrl} alt="" style={{ objectFit: product.imageFit || 'cover' }} /> : <span className="product-placeholder">{product.category?.slice(0, 1) || 'P'}</span>}
+                        {product.imageUrl ? <img src={product.imageUrl} alt="" loading="lazy" decoding="async" style={{ objectFit: product.imageFit || 'cover' }} /> : <span className="product-placeholder">{product.category?.slice(0, 1) || 'P'}</span>}
                       </div>
                       <div className="product-details"><div><h3>{product.name}</h3><p>{product.category || 'Uncategorized'} · {product.stockTracked ? `${product.stock} left` : 'Available'}</p></div><strong>{formatMoney(price, currency)}</strong></div>
                     </button>
@@ -1082,7 +1122,7 @@ function App() {
                 <button className="clear-button" onClick={() => setCart([])} disabled={!cart.length}><Icon name="trash" size={16} /> Clear order</button>
                 <div className="totals"><div className="grand-total"><span>Total</span><strong>{formatMoney(total, currency)}</strong></div></div>
                 <div className="payment-options">{PAYMENT_METHODS.map((method) => <button key={method} className={paymentMethod === method ? 'selected' : ''} onClick={() => setPaymentMethod(method)}>{method === 'Card' ? <Icon name="card" size={16} /> : <span className="payment-dot" />}{method}</button>)}</div>
-                <button className="checkout-button" onClick={chargeOrder} disabled={!cart.length || busy || (user.cloudRole === 'super_admin' && !selectedOrganizationId)}><span>{busy ? 'Processing…' : `Charge ${formatMoney(total, currency)}`}</span><span>→</span></button>
+                <button className="checkout-button" onClick={chargeOrder} disabled={!cart.length || busy || (user.cloudRole === 'super_admin' && !selectedOrganizationId)}>{busy && <Spinner label="Processing order" />}<span>{busy ? 'Processing…' : `Charge ${formatMoney(total, currency)}`}</span><span>→</span></button>
               </div>
             </aside>
           </div>
@@ -1288,7 +1328,7 @@ function ProductsView({ products, categories, organizations = [], selectedOrgani
 
 function SubscriptionView({ subscription }) {
   const expiresAt = subscription?.expires_at
-  const isExpired = expiresAt ? new Date(expiresAt).getTime() < Date.now() : false
+  const isExpired = expiresAt ? subscriptionHasExpired(subscription) : false
   const status = isExpired ? 'Expired' : subscription?.status || 'Waiting for approval'
   return (
     <section className="page-section">
@@ -1314,6 +1354,10 @@ function SubscriptionView({ subscription }) {
       </div>
     </section>
   )
+}
+
+function subscriptionHasExpired(subscription) {
+  return new Date(subscription.expires_at).getTime() < Date.now()
 }
 
 function TeamView({ users, onReview, onDelete, onInvite, onResetPassword, canInvite, superAdmin, protectedUserId }) {
@@ -1487,11 +1531,11 @@ function PrinterView({ settings, printers, printersBusy, printersError, onRefres
               {printers.map((printer) => <option key={printer.name} value={printer.name}>{printer.displayName || printer.name}{printer.isDefault ? ' (default)' : ''}</option>)}
             </select>
           </label>
-          <button className="secondary-button printer-refresh" type="button" onClick={onRefresh} disabled={printersBusy}>{printersBusy ? 'Checking…' : 'Refresh printers'}</button>
+          <button className="secondary-button printer-refresh" type="button" onClick={onRefresh} disabled={printersBusy}>{printersBusy && <Spinner label="Checking printers" />}<span>{printersBusy ? 'Checking…' : 'Refresh printers'}</span></button>
         </div>
         <div className={`printer-status ${selectedPrinterAvailable ? 'available' : 'unavailable'}`}>
           <span className="printer-status-dot" />
-          {printersBusy ? 'Checking installed printers…' : selectedPrinterAvailable ? `Available to Windows: ${selectedPrinter.displayName || selectedPrinter.name}` : 'No selected printer is currently available.'}
+          {printersBusy ? <><Spinner label="Checking installed printers" />Checking installed printers…</> : selectedPrinterAvailable ? `Available to Windows: ${selectedPrinter.displayName || selectedPrinter.name}` : 'No selected printer is currently available.'}
         </div>
         {printersError && <div className="inline-alert error">{printersError}</div>}
         <div className="setting-line printer-auto-setting">
@@ -1507,8 +1551,8 @@ function PrinterView({ settings, printers, printersBusy, printersError, onRefres
           ><span /></button>
         </div>
         <div className="printer-actions">
-          <button className="primary-button" type="button" onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Save printer settings'}</button>
-          <button className="secondary-button" type="button" onClick={testPrint} disabled={testing || saving || !selectedPrinterAvailable}>{testing ? 'Printing…' : 'Save and print test receipt'}</button>
+          <button className="primary-button" type="button" onClick={submit} disabled={saving}>{saving && <Spinner label="Saving printer settings" />}<span>{saving ? 'Saving…' : 'Save printer settings'}</span></button>
+          <button className="secondary-button" type="button" onClick={testPrint} disabled={testing || saving || !selectedPrinterAvailable}>{(testing || saving) && <Spinner label="Printing test receipt" />}<span>{testing ? 'Printing…' : 'Save and print test receipt'}</span></button>
         </div>
         {testError && <div className="inline-alert error">{testError}</div>}
         {testNotice && <div className="inline-alert success">{testNotice}</div>}
@@ -1570,7 +1614,7 @@ function PrinterView({ settings, printers, printersBusy, printersError, onRefres
             <div className="receipt-preview-footer">{footerLine1}<br />{draft.footerLine2}</div>
           </div>
         </article>
-        <div className="printer-save-footer"><button className="primary-button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save receipt template'}</button></div>
+        <div className="printer-save-footer"><button className="primary-button" type="submit" disabled={saving}>{saving && <Spinner label="Saving receipt template" />}<span>{saving ? 'Saving…' : 'Save receipt template'}</span></button></div>
       </form>
     </section>
   )
@@ -1581,13 +1625,17 @@ function ProductForm({ product, categories, isCloud, onClose, onSave }) {
   const [imageFit, setImageFit] = useState(product?.imageFit || 'cover')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [imageBusy, setImageBusy] = useState(false)
 
   const chooseImage = async () => {
+    setImageBusy(true)
     try {
       const selected = await api.selectProductImage({ cloud: isCloud })
       if (selected) setImageUrl(selected)
     } catch (imageError) {
       setError(imageError.message || 'Could not select an image.')
+    } finally {
+      setImageBusy(false)
     }
   }
 
@@ -1629,13 +1677,13 @@ function ProductForm({ product, categories, isCloud, onClose, onSave }) {
           <div className="field-label image-field">Product image
             <div className="image-picker">
               <div className="image-frame">{imageUrl ? <img src={imageUrl} alt="Product preview" style={{ objectFit: imageFit }} /> : <span className="image-empty"><Icon name="image" size={24} /></span>}</div>
-              <div className="image-picker-actions"><button className="secondary-button" type="button" onClick={chooseImage}>{imageUrl ? 'Change image' : 'Choose image'}</button>{imageUrl && <button className="text-button" type="button" onClick={() => setImageUrl('')}>Remove photo</button>}</div>
+              <div className="image-picker-actions"><button className="secondary-button" type="button" onClick={chooseImage} disabled={imageBusy}>{imageBusy && <Spinner label="Choosing image" />}<span>{imageBusy ? 'Loading…' : imageUrl ? 'Change image' : 'Choose image'}</span></button>{imageUrl && <button className="text-button" type="button" onClick={() => setImageUrl('')}>Remove photo</button>}</div>
             </div>
             <div className="image-fit-control"><span>Fit photo in the square frame</span><div><button type="button" className={imageFit === 'cover' ? 'selected' : ''} onClick={() => setImageFit('cover')}>Fill frame</button><button type="button" className={imageFit === 'contain' ? 'selected' : ''} onClick={() => setImageFit('contain')}>Fit entire photo</button></div></div>
           </div>
         </div>
         {error && <div className="inline-alert error">{error}</div>}
-        <div className="modal-actions"><button className="secondary-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={saving}>{saving ? 'Saving…' : product ? 'Save changes' : 'Add product'}</button></div>
+        <div className="modal-actions"><button className="secondary-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={saving}>{saving && <Spinner label="Saving product" />}<span>{saving ? 'Saving…' : product ? 'Save changes' : 'Add product'}</span></button></div>
       </form>
     </div>
   )
@@ -1665,7 +1713,7 @@ function CategoryForm({ category, onClose, onSave }) {
         <div className="modal-heading"><div><p className="eyebrow">MENU ORGANIZATION</p><h2>{category ? 'Rename section' : 'Add a section'}</h2></div><button className="icon-button" type="button" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
         <label className="field-label">Section name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} required minLength={1} maxLength={40} placeholder="e.g. Candy, Bar, Coffee" /></label>
         {error && <div className="inline-alert error">{error}</div>}
-        <div className="modal-actions"><button className="secondary-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={saving}>{saving ? 'Saving…' : category ? 'Save name' : 'Add section'}</button></div>
+        <div className="modal-actions"><button className="secondary-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={saving}>{saving && <Spinner label="Saving section" />}<span>{saving ? 'Saving…' : category ? 'Save name' : 'Add section'}</span></button></div>
       </form>
     </div>
   )
@@ -1717,7 +1765,7 @@ function PasswordRecoveryScreen({ onSave }) {
         <label className="field-label">New password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" minLength={8} required /></label>
         <label className="field-label">Confirm new password<input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" minLength={8} required /></label>
         {error && <div className="inline-alert error">{error}</div>}
-        <button className="primary-button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Update password'}</button>
+        <button className="primary-button" type="submit" disabled={saving}>{saving && <Spinner label="Updating password" />}<span>{saving ? 'Saving…' : 'Update password'}</span></button>
       </form>
     </main>
   )

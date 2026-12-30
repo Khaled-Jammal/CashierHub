@@ -19,7 +19,7 @@ npm run dist
 
 Packaged desktop apps check the CashierHub GitHub Releases feed on startup and every five minutes. When a release is published, open CashierHub shows an update notice, downloads it in the background, and offers **Restart and update**. Cashiers can also use **Check for update** at any time. **Refresh page** reloads the current app screen.
 
-To make a new desktop version available, increment the `version` in `package.json`, commit the change, and push a matching version tag such as `v1.0.1`. The GitHub Actions release workflow builds the Windows installer and publishes the generated `.exe`, `.blockmap`, and `latest.yml` files to a GitHub Release. The updater needs these files attached to the release. Configure the `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` GitHub Actions secrets so the installed app can connect to Supabase. Pushing source code without a version tag does not publish an app update. Development builds do not check the release feed.
+To make a new desktop version available, increment the `version` in `package.json`, commit the change, and push a matching version tag such as `v1.0.2`. The GitHub Actions release workflow builds the Windows installer and publishes the generated `.exe`, `.blockmap`, and `latest.yml` files to a GitHub Release. The updater needs these files attached to the release. Configure the `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` GitHub Actions secrets so the installed app can connect to Supabase. Pushing source code without a version tag does not publish an app update. Development builds do not check the release feed.
 
 ## First use
 

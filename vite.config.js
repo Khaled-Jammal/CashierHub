@@ -9,8 +9,5 @@ export default defineConfig({
       ignored: ['**/supabase/**', '**/release*/**', '**/node_modules/**', '**/.git/**'],
     },
   },
-  devtools: {
-    apply: 'serve',
-  },
   plugins: [react()],
 })

@@ -16,11 +16,38 @@ let sessionFilePath;
 let mainWindow;
 let updateDownloaded = false;
 let downloadedVersion;
+let updateCheckPromise;
 
 function sendUpdateStatus(status) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("app:updateStatus", status);
   }
+}
+
+function checkForUpdates() {
+  if (!app.isPackaged) return Promise.resolve({ state: "latest", version: app.getVersion(), message: "The development build is running." });
+  if (updateDownloaded) return Promise.resolve({ state: "downloaded", version: downloadedVersion });
+  if (updateCheckPromise) return updateCheckPromise;
+
+  updateCheckPromise = autoUpdater.checkForUpdates()
+    .then((result) => updateDownloaded
+      ? { state: "downloaded", version: downloadedVersion }
+      : result?.isUpdateAvailable
+        ? { state: "available", version: result.updateInfo.version }
+        : { state: "latest", version: result?.updateInfo?.version || app.getVersion() })
+    .catch((error) => {
+      const rawMessage = error.message || "Could not check for updates.";
+      const message = /no published versions on github/i.test(rawMessage)
+        ? "No CashierHub release is published on GitHub yet. Try again after a release is available."
+        : rawMessage;
+      sendUpdateStatus({ state: "error", message });
+      return { state: "error", message };
+    })
+    .finally(() => {
+      updateCheckPromise = undefined;
+    });
+
+  return updateCheckPromise;
 }
 
 function configureAutoUpdates() {
@@ -47,9 +74,7 @@ function configureAutoUpdates() {
     sendUpdateStatus({ state: "error", message: error.message || "Could not check for updates." });
   });
 
-  const check = () => autoUpdater.checkForUpdates().catch((error) => {
-    sendUpdateStatus({ state: "error", message: error.message || "Could not check for updates." });
-  });
+  const check = () => checkForUpdates();
   setTimeout(check, 12_000);
   setInterval(check, 5 * 60 * 1000);
 }
@@ -208,16 +233,7 @@ function requireAdmin(event) {
 
 function registerHandlers() {
   ipcMain.handle("app:checkForUpdates", async () => {
-    if (!app.isPackaged) return { state: "latest", version: app.getVersion(), message: "The development build is running." };
-    if (updateDownloaded) return { state: "downloaded", version: downloadedVersion };
-    try {
-      const result = await autoUpdater.checkForUpdates();
-      if (updateDownloaded) return { state: "downloaded", version: downloadedVersion };
-      if (result?.isUpdateAvailable) return { state: "available", version: result.updateInfo.version };
-      return { state: "latest", version: app.getVersion() };
-    } catch (error) {
-      return { state: "error", message: error.message || "Could not check for updates." };
-    }
+    return checkForUpdates();
   });
   ipcMain.handle("app:installUpdate", () => {
     if (!updateDownloaded) return { ok: false, message: "The update is still downloading. Please try again shortly." };
